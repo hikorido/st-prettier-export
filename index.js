@@ -2,6 +2,8 @@ jQuery(async () => {
     const EXT_NAME = new URL(import.meta.url).pathname.split('/').slice(-2, -1)[0] || 'chat-history-prettier';
     const EXT_PATH = `third-party/${EXT_NAME}`;
 
+    const DEFAULT_FALLBACK_FONT = '"KingHwaOldSong", "Noto Serif SC", "Songti SC", serif';
+
     const defaultSettings = {
         showInWand: true,
         tagActions: {
@@ -27,7 +29,14 @@ jQuery(async () => {
         ruleActions: {},
         selectedRegexIds: [],
         presetConfigs: {},
-        exportIncludeUser: true
+        exportIncludeUser: true,
+        htmlShowToc: true,
+        htmlShowLayerDivider: true,
+        htmlDefaultTheme: 'light',
+        htmlFontMode: 'tavern',
+        htmlFallbackFont: DEFAULT_FALLBACK_FONT,
+        htmlCustomFontImport: '',
+        htmlCustomFontFamily: ''
     };
 
     const context = SillyTavern.getContext();
@@ -42,6 +51,169 @@ jQuery(async () => {
 
     function saveSettings() {
         context.saveSettingsDebounced();
+    }
+
+    const GENERIC_FONT_FAMILIES = new Set([
+        'serif', 'sans-serif', 'monospace', 'cursive', 'fantasy',
+        'system-ui', '-apple-system', 'blinkmacsystemfont',
+        'ui-sans-serif', 'ui-serif', 'ui-monospace', 'emoji', 'math', 'fangsong'
+    ]);
+
+    function splitFontFamilyList(fontStr) {
+        return String(fontStr || '')
+            .split(',')
+            .map(s => s.trim())
+            .filter(Boolean);
+    }
+
+    function stripFontQuotes(name) {
+        return String(name || '').trim().replace(/^['"]+|['"]+$/g, '');
+    }
+
+    function mergeFontFamilies(primaryStr, fallbackStr) {
+        const seen = new Set();
+        const result = [];
+        [...splitFontFamilyList(primaryStr), ...splitFontFamilyList(fallbackStr)].forEach(item => {
+            const key = stripFontQuotes(item).toLowerCase();
+            if (!key || seen.has(key)) return;
+            seen.add(key);
+            result.push(item);
+        });
+        return result.join(', ') || DEFAULT_FALLBACK_FONT;
+    }
+
+    function normalizeCustomFontImport(rawInput) {
+        const raw = String(rawInput || '').trim();
+        if (!raw) {
+            return { css: '', extractedFamily: '' };
+        }
+        const lines = raw.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+        let css = raw;
+        if (lines.length > 0 && lines.every(l => /^https?:\/\/\S+$/i.test(l))) {
+            css = lines.map(url => `@import url("${url}");`).join('\n');
+        }
+        let extractedFamily = '';
+        const familyMatch = css.match(/font-family\s*:\s*(['"]?)([^'";\n}]+)\1/i);
+        if (familyMatch && familyMatch[2]) {
+            extractedFamily = familyMatch[2].trim();
+        }
+        return { css, extractedFamily };
+    }
+
+    function detectTavernFontInfo() {
+        const targetEl = document.querySelector('#chat .mes_text')
+            || document.querySelector('#chat')
+            || document.body;
+        const computedFontFamily = targetEl ? (getComputedStyle(targetEl).fontFamily || '') : '';
+        const families = splitFontFamilyList(computedFontFamily);
+        const primaryRaw = families.find(f => {
+            const clean = stripFontQuotes(f).toLowerCase();
+            return clean && !GENERIC_FONT_FAMILIES.has(clean) && !clean.includes('font awesome');
+        }) || families[0] || '';
+        const primaryFont = stripFontQuotes(primaryRaw);
+
+        const importedCssParts = [];
+        const seenImportUrls = new Set();
+        let hasOnlineImport = false;
+        let hasFontFaceUrl = false;
+        let hasRelativeFontFace = false;
+        let hasLocalFontFace = false;
+
+        if (primaryFont) {
+            const targetLower = primaryFont.toLowerCase();
+            const collectFromRules = (rules, baseHref) => {
+                if (!rules) return;
+                for (const rule of rules) {
+                    if (rule.type === CSSRule.IMPORT_RULE && rule.href) {
+                        const href = rule.href;
+                        if (/fonts\.googleapis|fonts\.gstatic|font|typekit|cdn/i.test(href) && !seenImportUrls.has(href)) {
+                            seenImportUrls.add(href);
+                            importedCssParts.push(`@import url("${href}");`);
+                            hasOnlineImport = true;
+                        }
+                        try {
+                            if (rule.styleSheet && rule.styleSheet.cssRules) {
+                                collectFromRules(rule.styleSheet.cssRules, rule.styleSheet.href || baseHref);
+                            }
+                        } catch (e) {}
+                    } else if (rule.type === CSSRule.FONT_FACE_RULE) {
+                        const ruleFamily = stripFontQuotes(rule.style?.getPropertyValue('font-family') || '').toLowerCase();
+                        if (ruleFamily === targetLower) {
+                            const srcVal = rule.style?.getPropertyValue('src') || '';
+                            let cssText = rule.cssText || '';
+                            const resolvedBase = baseHref || location.href;
+                            if (/url\(/i.test(srcVal)) {
+                                hasFontFaceUrl = true;
+                                cssText = cssText.replace(/url\(\s*(['"]?)([^)'"]+)\1\s*\)/gi, (m, q, u) => {
+                                    if (/^(data:|blob:|https?:)/i.test(u)) {
+                                        return `url("${u}")`;
+                                    }
+                                    hasRelativeFontFace = true;
+                                    try {
+                                        return `url("${new URL(u, resolvedBase).href}")`;
+                                    } catch (e) {
+                                        return m;
+                                    }
+                                });
+                            }
+                            if (/local\(/i.test(srcVal)) {
+                                hasLocalFontFace = true;
+                            }
+                            if (cssText) {
+                                importedCssParts.push(cssText);
+                            }
+                        }
+                    }
+                }
+            };
+
+            for (const sheet of document.styleSheets) {
+                try {
+                    collectFromRules(sheet.cssRules, sheet.href || location.href);
+                } catch (e) {
+                    if (sheet.href && /fonts\.googleapis|font/i.test(sheet.href) && !seenImportUrls.has(sheet.href)) {
+                        seenImportUrls.add(sheet.href);
+                        importedCssParts.push(`@import url("${sheet.href}");`);
+                        hasOnlineImport = true;
+                    }
+                }
+            }
+        }
+
+        let sourceLabel = '本地 / 系统默认字体';
+        if (hasOnlineImport) {
+            sourceLabel = '在线样式导入 (@import)，导出时将自动附带';
+        } else if (hasFontFaceUrl && hasRelativeFontFace) {
+            sourceLabel = '酒馆内置/本地 @font-face（脱离酒馆环境时将使用 Fallback 字体）';
+        } else if (hasFontFaceUrl) {
+            sourceLabel = '在线 @font-face 导入，导出时将自动附带';
+        } else if (hasLocalFontFace) {
+            sourceLabel = '本地 @font-face / 系统字体';
+        }
+
+        return {
+            computedFontFamily,
+            primaryFont: primaryFont || '未检测到特定字体',
+            sourceLabel,
+            importedCss: importedCssParts.join('\n')
+        };
+    }
+
+    function buildHtmlFontConfig() {
+        const fallback = (settings.htmlFallbackFont || '').trim() || DEFAULT_FALLBACK_FONT;
+        if (settings.htmlFontMode === 'custom') {
+            const { css, extractedFamily } = normalizeCustomFontImport(settings.htmlCustomFontImport);
+            const customFamily = (settings.htmlCustomFontFamily || '').trim() || extractedFamily;
+            return {
+                bodyFontFamily: mergeFontFamilies(customFamily, fallback),
+                importedCss: css
+            };
+        }
+        const detected = detectTavernFontInfo();
+        return {
+            bodyFontFamily: mergeFontFamilies(detected.computedFontFamily, fallback),
+            importedCss: detected.importedCss
+        };
     }
 
     function getActivePresetInfo(ctx = SillyTavern.getContext()) {
@@ -872,6 +1044,12 @@ jQuery(async () => {
         let exportedMsgCount = 0;
         const renderedTurns = [];
 
+        const showToc = settings.htmlShowToc !== false;
+        const showLayerDivider = settings.htmlShowLayerDivider !== false;
+        const isDefaultDark = settings.htmlDefaultTheme === 'dark';
+        const { bodyFontFamily, importedCss } = buildHtmlFontConfig();
+        const safeImportedCss = importedCss ? importedCss.replace(/<\/style>/gi, '') : '';
+
         selectedLayers.forEach(layer => {
             const msgsHtml = layer.messages.map(m => {
                 const isUser = Boolean(m.is_user);
@@ -896,10 +1074,14 @@ jQuery(async () => {
 
             if (msgsHtml) {
                 const turnLabel = layer.isOpening ? '开场白' : `第 ${layer.layerNum} 层`;
+                const dividerHtml = showLayerDivider
+                    ? `<div class="turn-divider"><span>${escapeHtml(turnLabel)}</span></div>`
+                    : '';
                 renderedTurns.push({
                     layerNum: layer.layerNum,
                     isOpening: layer.isOpening,
-                    html: `<section class="turn" id="layer-${layer.layerNum}"><div class="turn-divider"><span>${escapeHtml(turnLabel)}</span></div>${msgsHtml}</section>`
+                    label: turnLabel,
+                    html: `<section class="turn" id="layer-${layer.layerNum}" data-layer="${layer.layerNum}" data-label="${escapeAttr(turnLabel)}">${dividerHtml}${msgsHtml}</section>`
                 });
             }
         });
@@ -909,30 +1091,120 @@ jQuery(async () => {
             return;
         }
 
-        const tocItems = [];
-        const openingTurn = renderedTurns.find(t => t.isOpening);
-        if (openingTurn) {
-            tocItems.push({ id: `layer-${openingTurn.layerNum}`, label: '开场白' });
-        }
-        const roundTurns = renderedTurns.filter(t => !t.isOpening);
-        const bucketMap = new Map();
-        roundTurns.forEach(t => {
-            const bucketIdx = Math.floor((t.layerNum - 1) / 10);
-            if (!bucketMap.has(bucketIdx)) {
-                bucketMap.set(bucketIdx, []);
+        let tocDrawerHtml = '';
+        let tocScriptHtml = '';
+        let tocStyleCss = '';
+        if (showToc) {
+            const tocItems = [];
+            const openingTurn = renderedTurns.find(t => t.isOpening);
+            if (openingTurn) {
+                tocItems.push({
+                    id: `layer-${openingTurn.layerNum}`,
+                    label: '开场白',
+                    start: openingTurn.layerNum,
+                    end: openingTurn.layerNum
+                });
             }
-            bucketMap.get(bucketIdx).push(t);
-        });
-        bucketMap.forEach(group => {
-            const first = group[0].layerNum;
-            const last = group[group.length - 1].layerNum;
-            const label = first === last ? `第 ${first} 层` : `第 ${first} – ${last} 层`;
-            tocItems.push({ id: `layer-${first}`, label });
-        });
+            const roundTurns = renderedTurns.filter(t => !t.isOpening);
+            const bucketMap = new Map();
+            roundTurns.forEach(t => {
+                const bucketIdx = Math.floor((t.layerNum - 1) / 10);
+                if (!bucketMap.has(bucketIdx)) {
+                    bucketMap.set(bucketIdx, []);
+                }
+                bucketMap.get(bucketIdx).push(t);
+            });
+            bucketMap.forEach(group => {
+                const first = group[0].layerNum;
+                const last = group[group.length - 1].layerNum;
+                const label = first === last ? `第 ${first} 层` : `第 ${first} – ${last} 层`;
+                tocItems.push({ id: `layer-${first}`, label, start: first, end: last });
+            });
 
-        const tocLinksHtml = tocItems.map(item =>
-            `<a class="toc-item" href="#${item.id}">${escapeHtml(item.label)}</a>`
-        ).join('');
+            const tocLinksHtml = tocItems.map(item =>
+                `<a class="toc-item" href="#${item.id}" data-start="${item.start}" data-end="${item.end}">${escapeHtml(item.label)}</a>`
+            ).join('');
+
+            tocStyleCss = `
+.toc-toggle { position: fixed; top: 14px; left: 16px; z-index: 120; background: var(--bg); color: var(--text); border: 1px solid var(--border); width: 32px; height: 28px; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 4px; padding: 0; cursor: pointer; }
+.toc-toggle span { display: block; width: 14px; height: 1.5px; background: var(--text); }
+.toc-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.18); z-index: 110; opacity: 0; pointer-events: none; transition: opacity 0.2s; }
+body.toc-open .toc-backdrop { opacity: 1; pointer-events: auto; }
+.toc-drawer { position: fixed; top: 0; left: 0; bottom: 0; width: 220px; max-width: 76vw; background: var(--drawer-bg); border-right: 1px solid var(--border); z-index: 130; transform: translateX(-100%); transition: transform 0.2s ease; display: flex; flex-direction: column; font-family: sans-serif; }
+body.toc-open .toc-drawer { transform: translateX(0); }
+.toc-header { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--border); font-size: 13px; color: var(--muted); gap: 8px; }
+.toc-header-title { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.toc-current { font-size: 11px; color: var(--text); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.toc-close { background: none; border: none; color: var(--text); font-size: 18px; line-height: 1; cursor: pointer; padding: 0 4px; flex-shrink: 0; }
+.toc-list { overflow-y: auto; padding: 8px 0; flex: 1; }
+.toc-item { display: block; padding: 8px 16px; color: var(--text); text-decoration: none; font-size: 13px; border-left: 2px solid transparent; border-bottom: 1px solid transparent; }
+.toc-item:hover { background: var(--user-bg); }
+.toc-item.active { background: var(--user-bg); border-left-color: var(--text); font-weight: 600; }`;
+
+            tocDrawerHtml = `
+<button class="toc-toggle" aria-label="打开目录" onclick="document.body.classList.toggle('toc-open'); if(document.body.classList.contains('toc-open')) { const a = document.querySelector('.toc-item.active'); if (a) a.scrollIntoView({ block: 'nearest' }); }"><span></span><span></span><span></span></button>
+<div class="toc-backdrop" onclick="document.body.classList.remove('toc-open')"></div>
+<aside class="toc-drawer" aria-label="层数目录">
+    <div class="toc-header">
+        <div class="toc-header-title">
+            <span>目录</span>
+            <span id="toc-current-layer" class="toc-current"></span>
+        </div>
+        <button class="toc-close" aria-label="关闭目录" onclick="document.body.classList.remove('toc-open')">&times;</button>
+    </div>
+    <nav class="toc-list">${tocLinksHtml}</nav>
+</aside>`;
+
+            tocScriptHtml = `
+const tocItems = Array.from(document.querySelectorAll('.toc-item'));
+const turnEls = Array.from(document.querySelectorAll('.turn[data-layer]'));
+const tocCurrentEl = document.getElementById('toc-current-layer');
+let tocTicking = false;
+function updateActiveLayer() {
+    tocTicking = false;
+    if (!turnEls.length) return;
+    let currentTurn = turnEls[0];
+    for (const el of turnEls) {
+        const rect = el.getBoundingClientRect();
+        if (rect.top <= 120) {
+            currentTurn = el;
+        } else {
+            break;
+        }
+    }
+    const layerNum = parseInt(currentTurn.dataset.layer || '0', 10);
+    const label = currentTurn.dataset.label || '';
+    if (tocCurrentEl && label) {
+        tocCurrentEl.textContent = '当前：' + label;
+    }
+    tocItems.forEach(item => {
+        const start = parseInt(item.dataset.start || '0', 10);
+        const end = parseInt(item.dataset.end || '0', 10);
+        item.classList.toggle('active', layerNum >= start && layerNum <= end);
+    });
+}
+window.addEventListener('scroll', () => {
+    if (!tocTicking) {
+        tocTicking = true;
+        requestAnimationFrame(updateActiveLayer);
+    }
+}, { passive: true });
+updateActiveLayer();
+tocItems.forEach(link => {
+    link.addEventListener('click', (e) => {
+        const targetId = link.getAttribute('href').slice(1);
+        const el = document.getElementById(targetId);
+        if (el) {
+            e.preventDefault();
+            el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+        document.body.classList.remove('toc-open');
+    });
+});
+document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') document.body.classList.remove('toc-open');
+});`;
+        }
 
         const bodyHtml = renderedTurns.map(t => t.html).join('\n');
         const rangeText = buildRangeLabel(selectedLayers);
@@ -944,20 +1216,9 @@ jQuery(async () => {
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>${escapeHtml(name2)} - 聊天存档</title>
 <style>
-:root { --bg: #ffffff; --text: #1a1a1a; --muted: #666666; --border: #e0e0e0; --user-bg: #f6f6f6; --drawer-bg: rgba(255,255,255,0.97); }
+${safeImportedCss ? safeImportedCss + '\n' : ''}:root { --bg: #ffffff; --text: #1a1a1a; --muted: #666666; --border: #e0e0e0; --user-bg: #f6f6f6; --drawer-bg: rgba(255,255,255,0.97); }
 body.dark { --bg: #141414; --text: #e2e2e2; --muted: #888888; --border: #2e2e2e; --user-bg: #1e1e1e; --drawer-bg: rgba(20,20,20,0.97); }
-body { margin: 0; background: var(--bg); color: var(--text); font-family: "KingHwaOldSong", "Noto Serif SC", "Songti SC", serif; line-height: 1.85; font-size: 17px; transition: background 0.2s, color 0.2s; }
-.toc-toggle { position: fixed; top: 14px; left: 16px; z-index: 120; background: var(--bg); color: var(--text); border: 1px solid var(--border); width: 32px; height: 28px; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 4px; padding: 0; cursor: pointer; }
-.toc-toggle span { display: block; width: 14px; height: 1.5px; background: var(--text); }
-.toc-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.18); z-index: 110; opacity: 0; pointer-events: none; transition: opacity 0.2s; }
-body.toc-open .toc-backdrop { opacity: 1; pointer-events: auto; }
-.toc-drawer { position: fixed; top: 0; left: 0; bottom: 0; width: 220px; max-width: 76vw; background: var(--drawer-bg); border-right: 1px solid var(--border); z-index: 130; transform: translateX(-100%); transition: transform 0.2s ease; display: flex; flex-direction: column; font-family: sans-serif; }
-body.toc-open .toc-drawer { transform: translateX(0); }
-.toc-header { display: flex; justify-content: space-between; align-items: center; padding: 14px 16px; border-bottom: 1px solid var(--border); font-size: 13px; color: var(--muted); }
-.toc-close { background: none; border: none; color: var(--text); font-size: 18px; line-height: 1; cursor: pointer; padding: 0 4px; }
-.toc-list { overflow-y: auto; padding: 8px 0; flex: 1; }
-.toc-item { display: block; padding: 8px 16px; color: var(--text); text-decoration: none; font-size: 13px; border-bottom: 1px solid transparent; }
-.toc-item:hover { background: var(--user-bg); }
+body { margin: 0; background: var(--bg); color: var(--text); font-family: ${bodyFontFamily}; line-height: 1.85; font-size: 17px; transition: background 0.2s, color 0.2s; }${tocStyleCss}
 .toolbar { position: fixed; top: 14px; right: 16px; display: flex; gap: 8px; z-index: 100; }
 .toolbar button { background: var(--bg); color: var(--text); border: 1px solid var(--border); padding: 4px 10px; font-size: 12px; cursor: pointer; font-family: sans-serif; }
 .container { max-width: 680px; margin: 0 auto; padding: 56px 20px 80px; }
@@ -987,16 +1248,7 @@ body.hide-widgets .widget-box { display: none; }
 }
 </style>
 </head>
-<body>
-<button class="toc-toggle" aria-label="打开目录" onclick="document.body.classList.toggle('toc-open')"><span></span><span></span><span></span></button>
-<div class="toc-backdrop" onclick="document.body.classList.remove('toc-open')"></div>
-<aside class="toc-drawer" aria-label="层数目录">
-    <div class="toc-header">
-        <span>目录</span>
-        <button class="toc-close" aria-label="关闭目录" onclick="document.body.classList.remove('toc-open')">&times;</button>
-    </div>
-    <nav class="toc-list">${tocLinksHtml}</nav>
-</aside>
+<body${isDefaultDark ? ' class="dark"' : ''}>${tocDrawerHtml}
 <div class="toolbar">
     <button onclick="document.body.classList.toggle('hide-widgets')">显隐美化卡</button>
     ${includeUser ? '<button onclick="document.body.classList.toggle(\'hide-user\')">仅看角色</button>' : ''}
@@ -1009,21 +1261,7 @@ body.hide-widgets .widget-box { display: none; }
     </header>
     <main>${bodyHtml}</main>
 </div>
-<script>
-document.querySelectorAll('.toc-item').forEach(link => {
-    link.addEventListener('click', (e) => {
-        const targetId = link.getAttribute('href').slice(1);
-        const el = document.getElementById(targetId);
-        if (el) {
-            e.preventDefault();
-            el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }
-        document.body.classList.remove('toc-open');
-    });
-});
-document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') document.body.classList.remove('toc-open');
-});
+<script>${tocScriptHtml}
 function bindFrameResize(f) {
     const sync = () => {
         try {
@@ -1462,39 +1700,173 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
         }
     }
 
-    function buildFilterControlsHtml(prefix) {
+    function ensurePanelStyles() {
+        if ($('#pce-ui-styles').length) return;
+        const styleHtml = `
+        <style id="pce-ui-styles">
+            .pce-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--SmartThemeBorderColor); margin-bottom: 10px; }
+            .pce-tab-btn { flex: 1; background: transparent; border: none; border-bottom: 2px solid transparent; padding: 6px 10px; font-size: 13px; font-weight: 600; color: var(--SmartThemeBodyColor); opacity: 0.65; cursor: pointer; transition: opacity 0.15s, border-color 0.15s; }
+            .pce-tab-btn:hover { opacity: 0.9; }
+            .pce-tab-btn.active { opacity: 1; border-bottom-color: var(--SmartThemeQuoteColor, #4a9eff); }
+            .pce-tab-panel { display: none; }
+            .pce-tab-panel.active { display: block; }
+            .pce-setting-card { margin-bottom: 10px; padding: 9px 10px; border: 1px solid var(--SmartThemeBorderColor); border-radius: 6px; }
+            .pce-setting-title { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; font-weight: bold; font-size: 13px; }
+            .pce-setting-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; font-size: 13px; }
+            .pce-setting-row:last-child { margin-bottom: 0; }
+            .pce-font-detect-box { margin: 6px 0 8px; padding: 6px 8px; border-radius: 4px; border: 1px dashed var(--SmartThemeBorderColor); font-size: 12px; line-height: 1.5; }
+            .pce-field-label { display: block; font-size: 12px; opacity: 0.85; margin-bottom: 4px; }
+        </style>`;
+        $('head').append(styleHtml);
+    }
+
+    function refreshTavernFontUI(prefix) {
+        const $info = $(`#${prefix}_tavern_font_info`);
+        if (!$info.length) return;
+        const info = detectTavernFontInfo();
+        $info.html(
+            `<div>检测到当前酒馆字体：<b>${escapeHtml(info.primaryFont)}</b></div>` +
+            `<div style="opacity:0.78;">来源：${escapeHtml(info.sourceLabel)}</div>`
+        );
+    }
+
+    function buildFilterControlsHtml(prefix, options = {}) {
+        const isPanel = Boolean(options.isPanel);
         const includeUser = settings.exportIncludeUser !== false;
+        const showToc = settings.htmlShowToc !== false;
+        const showDivider = settings.htmlShowLayerDivider !== false;
+        const defaultTheme = settings.htmlDefaultTheme === 'dark' ? 'dark' : 'light';
+        const fontMode = settings.htmlFontMode === 'custom' ? 'custom' : 'tavern';
+        const fallbackFont = settings.htmlFallbackFont ?? DEFAULT_FALLBACK_FONT;
+        const customImport = settings.htmlCustomFontImport || '';
+        const customFamily = settings.htmlCustomFontFamily || '';
+
+        const panelOnlySettingsHtml = isPanel ? `
+            <div class="pce-setting-card" style="padding:6px 8px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+                    <span id="pce_version_status" style="font-size:12px;">版本状态未检测</span>
+                    <div style="display:flex;gap:6px;flex-shrink:0;">
+                        <button id="pce_check_ver_btn" class="menu_button" style="padding:2px 8px;font-size:12px;white-space:nowrap;">检查更新</button>
+                        <button id="pce_update_now_btn" class="menu_button" style="padding:2px 8px;font-size:12px;white-space:nowrap;display:none;">立即更新</button>
+                    </div>
+                </div>
+                <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px;">
+                    <input type="checkbox" id="pce_show_in_wand" ${settings.showInWand ? 'checked' : ''}>
+                    <span>在输入框左侧魔棒菜单中显示快捷导出按钮</span>
+                </label>
+            </div>` : '';
+
         return `
-        <div style="margin-bottom:12px;padding:8px 10px;border:1px solid var(--SmartThemeBorderColor);border-radius:6px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-                <span style="font-weight:bold;">导出范围与内容</span>
-                <span id="${prefix}_layer_summary" style="font-size:12px;opacity:0.7;"></span>
-            </div>
-            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;font-size:13px;">
-                <span>第</span>
-                <input type="number" id="${prefix}_from_layer" class="text_pole" style="width:68px;padding:3px 6px;margin:0;text-align:center;" min="0" value="0">
-                <span>层 至 第</span>
-                <input type="number" id="${prefix}_to_layer" class="text_pole" style="width:68px;padding:3px 6px;margin:0;text-align:center;" min="0" value="0">
-                <span>层</span>
-            </div>
-            <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px;">
-                <input type="checkbox" id="${prefix}_include_user" ${includeUser ? 'checked' : ''}>
-                <span>导出用户消息（User）</span>
-            </label>
+        <div id="${prefix}_tabs" class="pce-tabs">
+            <button type="button" class="pce-tab-btn active" data-tab="main">规则与过滤</button>
+            <button type="button" class="pce-tab-btn" data-tab="settings">导出设置</button>
         </div>
-        <div style="margin-bottom:12px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;">
-                <span style="font-weight:bold;">会话内容过滤与美化规则</span>
-                <div style="display:flex;gap:6px;flex-shrink:0;">
-                    <button id="${prefix}_toggle_novel" class="menu_button" style="padding:2px 8px;font-size:12px;white-space:nowrap;" title="一键将所有美化组件设为彻底删除或恢复渲染">纯享文字</button>
-                    <button id="${prefix}_scan_rules" class="menu_button" style="padding:2px 8px;font-size:12px;white-space:nowrap;">扫描 / 刷新</button>
+
+        <div id="${prefix}_tab_main" class="pce-tab-panel active">
+            <div style="margin-bottom:10px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:8px;">
+                    <span style="font-weight:bold;font-size:13px;">会话内容过滤与美化规则</span>
+                    <div style="display:flex;gap:6px;flex-shrink:0;">
+                        <button id="${prefix}_toggle_novel" class="menu_button" style="padding:2px 8px;font-size:12px;white-space:nowrap;" title="一键将所有美化组件设为彻底删除或恢复渲染">纯享文字</button>
+                        <button id="${prefix}_scan_rules" class="menu_button" style="padding:2px 8px;font-size:12px;white-space:nowrap;">扫描 / 刷新</button>
+                    </div>
+                </div>
+                <div id="${prefix}_rules_list" style="display:flex;flex-direction:column;gap:8px;"></div>
+            </div>
+        </div>
+
+        <div id="${prefix}_tab_settings" class="pce-tab-panel">
+            ${panelOnlySettingsHtml}
+            <div class="pce-setting-card">
+                <div class="pce-setting-title">
+                    <span>导出范围与内容</span>
+                    <span id="${prefix}_layer_summary" style="font-size:12px;font-weight:normal;opacity:0.7;"></span>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;font-size:13px;">
+                    <span>第</span>
+                    <input type="number" id="${prefix}_from_layer" class="text_pole" style="width:64px;padding:3px 6px;margin:0;text-align:center;" min="0" value="0">
+                    <span>层 至 第</span>
+                    <input type="number" id="${prefix}_to_layer" class="text_pole" style="width:64px;padding:3px 6px;margin:0;text-align:center;" min="0" value="0">
+                    <span>层</span>
+                    <button type="button" id="${prefix}_reset_range" class="menu_button" style="padding:2px 8px;font-size:12px;margin-left:auto;">全部</button>
+                </div>
+                <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px;">
+                    <input type="checkbox" id="${prefix}_include_user" ${includeUser ? 'checked' : ''}>
+                    <span>导出用户消息（User）</span>
+                </label>
+            </div>
+
+            <div class="pce-setting-card">
+                <div class="pce-setting-title">
+                    <span>HTML 美化选项</span>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:10px;">
+                    <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px;">
+                        <input type="checkbox" id="${prefix}_html_show_toc" ${showToc ? 'checked' : ''}>
+                        <span>生成层数跳转目录</span>
+                    </label>
+                    <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px;">
+                        <input type="checkbox" id="${prefix}_html_show_divider" ${showDivider ? 'checked' : ''}>
+                        <span>显示层数分隔线（第 X 层）</span>
+                    </label>
+                </div>
+                <div class="pce-setting-row">
+                    <span>默认外观模式</span>
+                    <select id="${prefix}_html_default_theme" class="text_pole" style="width:auto;min-width:120px;padding:3px 8px;margin:0;font-size:12px;">
+                        <option value="light" ${defaultTheme === 'light' ? 'selected' : ''}>浅色模式</option>
+                        <option value="dark" ${defaultTheme === 'dark' ? 'selected' : ''}>深色模式</option>
+                    </select>
+                </div>
+                <div class="pce-setting-row">
+                    <span>正文字体模式</span>
+                    <select id="${prefix}_html_font_mode" class="text_pole" style="width:auto;min-width:160px;padding:3px 8px;margin:0;font-size:12px;">
+                        <option value="tavern" ${fontMode === 'tavern' ? 'selected' : ''}>匹配当前酒馆字体</option>
+                        <option value="custom" ${fontMode === 'custom' ? 'selected' : ''}>自定义字体</option>
+                    </select>
+                </div>
+
+                <div id="${prefix}_tavern_font_box" style="display:${fontMode === 'tavern' ? 'block' : 'none'};">
+                    <div class="pce-font-detect-box">
+                        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+                            <div id="${prefix}_tavern_font_info" style="flex:1;"></div>
+                            <button type="button" id="${prefix}_redetect_font" class="menu_button" style="padding:2px 6px;font-size:11px;white-space:nowrap;">重新检测</button>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="${prefix}_custom_font_box" style="display:${fontMode === 'custom' ? 'block' : 'none'};margin-top:6px;">
+                    <div style="margin-bottom:8px;">
+                        <label class="pce-field-label" for="${prefix}_custom_font_import">自定义字体导入代码（支持 @import / @font-face / 字体 CSS 链接）</label>
+                        <textarea id="${prefix}_custom_font_import" class="text_pole" rows="3" style="width:100%;font-size:12px;padding:5px 7px;margin:0;resize:vertical;" placeholder="例如：@import url('https://fonts.googleapis.com/css2?family=Noto+Serif+SC&display=swap');">${escapeHtml(customImport)}</textarea>
+                    </div>
+                    <div style="margin-bottom:8px;">
+                        <label class="pce-field-label" for="${prefix}_custom_font_family">自定义字体名称（font-family，留空则尝试自动提取）</label>
+                        <input type="text" id="${prefix}_custom_font_family" class="text_pole" style="width:100%;font-size:12px;padding:4px 7px;margin:0;" placeholder="例如：&quot;Noto Serif SC&quot;, serif" value="${escapeAttr(customFamily)}">
+                    </div>
+                </div>
+
+                <div style="margin-top:6px;">
+                    <label class="pce-field-label" for="${prefix}_fallback_font">Fallback 备用字体（兜底字体链）</label>
+                    <input type="text" id="${prefix}_fallback_font" class="text_pole" style="width:100%;font-size:12px;padding:4px 7px;margin:0;" value="${escapeAttr(fallbackFont)}">
                 </div>
             </div>
-            <div id="${prefix}_rules_list" style="display:flex;flex-direction:column;gap:8px;"></div>
         </div>`;
     }
 
     function bindFilterControlEvents(prefix) {
+        const other = prefix === 'pce_panel' ? 'pce_popup' : 'pce_panel';
+
+        $(`#${prefix}_tabs .pce-tab-btn`).on('click', function () {
+            const tab = $(this).data('tab');
+            $(`#${prefix}_tabs .pce-tab-btn`).removeClass('active');
+            $(this).addClass('active');
+            $(`#${prefix}_tab_main, #${prefix}_tab_settings`).removeClass('active');
+            $(`#${prefix}_tab_${tab}`).addClass('active');
+            if (tab === 'settings') {
+                refreshTavernFontUI(prefix);
+            }
+        });
+
         const updateLayerInput = () => {
             const { layerInfo } = scanChatState();
             const { minLayer, maxLayer } = layerInfo;
@@ -1515,11 +1887,84 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
 
         $(`#${prefix}_from_layer, #${prefix}_to_layer`).on('change', updateLayerInput);
 
+        $(`#${prefix}_reset_range`).on('click', () => {
+            const { layerInfo } = scanChatState();
+            exportRangeState.chatKey = getChatKey();
+            exportRangeState.fromLayer = layerInfo.minLayer;
+            exportRangeState.toLayer = layerInfo.maxLayer;
+            syncLayerInputsUI(layerInfo);
+        });
+
         $(`#${prefix}_include_user`).on('change', function () {
             settings.exportIncludeUser = $(this).is(':checked');
             saveSettings();
-            const other = prefix === 'pce_panel' ? 'pce_popup' : 'pce_panel';
             $(`#${other}_include_user`).prop('checked', settings.exportIncludeUser);
+        });
+
+        $(`#${prefix}_html_show_toc`).on('change', function () {
+            settings.htmlShowToc = $(this).is(':checked');
+            saveSettings();
+            $(`#${other}_html_show_toc`).prop('checked', settings.htmlShowToc);
+        });
+
+        $(`#${prefix}_html_show_divider`).on('change', function () {
+            settings.htmlShowLayerDivider = $(this).is(':checked');
+            saveSettings();
+            $(`#${other}_html_show_divider`).prop('checked', settings.htmlShowLayerDivider);
+        });
+
+        $(`#${prefix}_html_default_theme`).on('change', function () {
+            settings.htmlDefaultTheme = $(this).val() === 'dark' ? 'dark' : 'light';
+            saveSettings();
+            $(`#${other}_html_default_theme`).val(settings.htmlDefaultTheme);
+        });
+
+        const applyFontModeUI = (targetPrefix, mode) => {
+            $(`#${targetPrefix}_tavern_font_box`).toggle(mode === 'tavern');
+            $(`#${targetPrefix}_custom_font_box`).toggle(mode === 'custom');
+            if (mode === 'tavern') {
+                refreshTavernFontUI(targetPrefix);
+            }
+        };
+
+        $(`#${prefix}_html_font_mode`).on('change', function () {
+            settings.htmlFontMode = $(this).val() === 'custom' ? 'custom' : 'tavern';
+            saveSettings();
+            applyFontModeUI(prefix, settings.htmlFontMode);
+            $(`#${other}_html_font_mode`).val(settings.htmlFontMode);
+            applyFontModeUI(other, settings.htmlFontMode);
+        });
+
+        $(`#${prefix}_redetect_font`).on('click', () => {
+            refreshTavernFontUI(prefix);
+            refreshTavernFontUI(other);
+        });
+
+        $(`#${prefix}_custom_font_import`).on('input change', function () {
+            settings.htmlCustomFontImport = $(this).val();
+            saveSettings();
+            const $other = $(`#${other}_custom_font_import`);
+            if ($other.length && $other.val() !== settings.htmlCustomFontImport) {
+                $other.val(settings.htmlCustomFontImport);
+            }
+        });
+
+        $(`#${prefix}_custom_font_family`).on('input change', function () {
+            settings.htmlCustomFontFamily = $(this).val();
+            saveSettings();
+            const $other = $(`#${other}_custom_font_family`);
+            if ($other.length && $other.val() !== settings.htmlCustomFontFamily) {
+                $other.val(settings.htmlCustomFontFamily);
+            }
+        });
+
+        $(`#${prefix}_fallback_font`).on('input change', function () {
+            settings.htmlFallbackFont = $(this).val();
+            saveSettings();
+            const $other = $(`#${other}_fallback_font`);
+            if ($other.length && $other.val() !== settings.htmlFallbackFont) {
+                $other.val(settings.htmlFallbackFont);
+            }
         });
 
         $(`#${prefix}_toggle_novel`).on('click', () => {
@@ -1545,15 +1990,17 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
             renderUnifiedRulesList(`#${prefix}_rules_list`);
         });
 
+        refreshTavernFontUI(prefix);
         renderUnifiedRulesList(`#${prefix}_rules_list`);
     }
 
     function showExportDialog() {
+        ensurePanelStyles();
         const html = `
         <div style="text-align:left;padding:6px;">
-            <h3 style="margin-top:0;">导出美化存档</h3>
-            ${buildFilterControlsHtml('pce_popup')}
-            <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:14px;">
+            <h3 style="margin-top:0;margin-bottom:8px;">导出美化存档</h3>
+            ${buildFilterControlsHtml('pce_popup', { isPanel: false })}
+            <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:12px;">
                 <button id="pce_popup_md" class="menu_button">导出 Markdown</button>
                 <button id="pce_popup_html" class="menu_button">导出 HTML</button>
             </div>
@@ -1569,6 +2016,7 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
     }
 
     function mountExtensionSettingsPanel() {
+        ensurePanelStyles();
         const panelHtml = `
         <div id="pretty_chat_exporter_settings" class="extension_container">
             <div class="inline-drawer">
@@ -1577,20 +2025,7 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
                     <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
                 </div>
                 <div class="inline-drawer-content" style="padding:10px 4px;">
-                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;padding:6px 8px;border:1px solid var(--SmartThemeBorderColor);border-radius:4px;">
-                        <span id="pce_version_status" style="font-size:12px;">版本状态未检测</span>
-                        <div style="display:flex;gap:6px;flex-shrink:0;">
-                            <button id="pce_check_ver_btn" class="menu_button" style="padding:2px 8px;font-size:12px;white-space:nowrap;">检查更新</button>
-                            <button id="pce_update_now_btn" class="menu_button" style="padding:2px 8px;font-size:12px;white-space:nowrap;display:none;">立即更新</button>
-                        </div>
-                    </div>
-
-                    <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;margin-bottom:12px;cursor:pointer;">
-                        <input type="checkbox" id="pce_show_in_wand" ${settings.showInWand ? 'checked' : ''}>
-                        <span>在输入框左侧魔棒菜单中显示快捷导出按钮</span>
-                    </label>
-
-                    ${buildFilterControlsHtml('pce_panel')}
+                    ${buildFilterControlsHtml('pce_panel', { isPanel: true })}
 
                     <div style="display:flex;gap:8px;margin-top:10px;">
                         <button id="pce_panel_md" class="menu_button" style="flex:1;">导出 Markdown</button>
