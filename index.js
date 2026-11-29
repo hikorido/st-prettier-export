@@ -32,6 +32,8 @@ jQuery(async () => {
         presetConfigs: {},
         exportIncludeUser: true,
         htmlShowToc: true,
+        htmlEnableDotRail: true,
+        htmlDotRailMinWidth: 900,
         htmlShowLayerDivider: true,
         htmlLayerDividerMode: '',
         htmlShowAvatar: false,
@@ -812,6 +814,12 @@ jQuery(async () => {
 
     function normalizeHtmlThemeId(themeId) {
         return HTML_THEME_PRESETS.some(item => item.id === themeId) ? themeId : 'light';
+    }
+
+    function normalizeDotRailMinWidth(val) {
+        const n = parseInt(val, 10);
+        if (Number.isNaN(n)) return 900;
+        return Math.max(480, Math.min(3840, n));
     }
 
     function parseRgbString(str) {
@@ -1983,6 +1991,8 @@ jQuery(async () => {
         const renderedTurns = [];
 
         const showToc = settings.htmlShowToc !== false;
+        const enableDotRail = settings.htmlEnableDotRail !== false;
+        const dotRailMinWidth = normalizeDotRailMinWidth(settings.htmlDotRailMinWidth);
         const dividerMode = ['layer', 'number', 'line', 'none'].includes(settings.htmlLayerDividerMode)
             ? settings.htmlLayerDividerMode
             : (settings.htmlShowLayerDivider === false ? 'none' : 'layer');
@@ -2084,6 +2094,8 @@ jQuery(async () => {
         let tocScriptHtml = '';
         let tocStyleCss = '';
         if (showToc) {
+            const enableDotRail = settings.htmlEnableDotRail !== false;
+            const dotRailMinWidth = normalizeDotRailMinWidth(settings.htmlDotRailMinWidth);
             const tocItems = [];
             const openingTurn = renderedTurns.find(t => t.isOpening);
             if (openingTurn) {
@@ -2113,28 +2125,15 @@ jQuery(async () => {
             const tocLinksHtml = tocItems.map(item =>
                 `<a class="toc-item" href="#${item.id}" data-start="${item.start}" data-end="${item.end}">${escapeHtml(item.label)}</a>`
             ).join('');
-            const railDotsHtml = renderedTurns.map((t, idx) =>
-                `<a class="toc-dot" href="#layer-${t.layerNum}" data-layer="${t.layerNum}" data-title="${escapeAttr(t.label)}" data-preview="${escapeAttr(t.preview)}" data-meta="${idx + 1} / ${renderedTurns.length}" aria-label="${escapeAttr(t.label)}"></a>`
-            ).join('');
-
-            tocStyleCss = `
-.toc-toggle { position: fixed; top: 14px; left: 16px; z-index: 120; background: var(--bg); color: var(--text); border: 1px solid var(--border); width: 32px; height: 28px; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 4px; padding: 0; cursor: pointer; }
-.toc-toggle span { display: block; width: 14px; height: 1.5px; background: var(--text); }
-.toc-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.18); z-index: 110; opacity: 0; pointer-events: none; transition: opacity 0.2s; }
-body.toc-open .toc-backdrop { opacity: 1; pointer-events: auto; }
-.toc-drawer { position: fixed; top: 0; left: 0; bottom: 0; width: 220px; max-width: 76vw; background: var(--drawer-bg); border-right: 1px solid var(--border); z-index: 130; transform: translateX(-100%); transition: transform 0.2s ease; display: flex; flex-direction: column; font-family: sans-serif; }
-body.toc-open .toc-drawer { transform: translateX(0); }
-.toc-header { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--border); font-size: 13px; color: var(--muted); gap: 8px; }
-.toc-header-title { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.toc-current { font-size: 11px; color: var(--text); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.toc-close { background: none; border: none; color: var(--text); font-size: 18px; line-height: 1; cursor: pointer; padding: 0 4px; flex-shrink: 0; }
-.toc-list { overflow-y: auto; padding: 8px 0; flex: 1; }
-.toc-item { display: block; padding: 8px 16px; color: var(--text); text-decoration: none; font-size: 13px; border-left: 2px solid transparent; border-bottom: 1px solid transparent; }
-.toc-item:hover { background: var(--user-bg); }
-.toc-item.active { background: var(--user-bg); border-left-color: var(--accent, var(--text)); font-weight: 600; }
+            const railDotsHtml = enableDotRail
+                ? renderedTurns.map((t, idx) =>
+                    `<a class="toc-dot" href="#layer-${t.layerNum}" data-layer="${t.layerNum}" data-title="${escapeAttr(t.label)}" data-preview="${escapeAttr(t.preview)}" data-meta="${idx + 1} / ${renderedTurns.length}" aria-label="${escapeAttr(t.label)}"></a>`
+                ).join('')
+                : '';
+            const dotRailStyleCss = enableDotRail ? `
 .toc-rail { display: none; }
 .toc-rail-popover { display: none; }
-@media (min-width: 900px) {
+@media (min-width: ${dotRailMinWidth}px) {
     .toc-toggle { display: none; }
     .toc-rail { display: flex; flex-direction: column; align-items: center; gap: 6px; position: fixed; top: 50%; left: 18px; transform: translateY(-50%); max-height: calc(100vh - 100px); overflow-y: auto; padding: 8px 6px; z-index: 105; scrollbar-width: none; }
     .toc-rail::-webkit-scrollbar { display: none; }
@@ -2147,7 +2146,31 @@ body.toc-open .toc-drawer { transform: translateX(0); }
     .toc-rail-pop-title { font-size: 13px; font-weight: 600; color: var(--text); margin-bottom: 4px; }
     .toc-rail-pop-preview { font-size: 12px; line-height: 1.45; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
     .toc-rail-pop-meta { font-size: 11px; color: var(--muted); opacity: 0.8; margin-top: 6px; }
-}`;
+}` : '';
+
+            tocStyleCss = `
+.toc-toggle { position: fixed; top: 14px; left: 16px; z-index: 120; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 5px; width: 32px; height: 28px; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 4px; padding: 0; cursor: pointer; }
+.toc-toggle span { display: block; width: 14px; height: 1.5px; background: var(--text); }
+.toc-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.18); z-index: 110; opacity: 0; pointer-events: none; transition: opacity 0.2s; }
+body.toc-open .toc-backdrop { opacity: 1; pointer-events: auto; }
+.toc-drawer { position: fixed; top: 0; left: 0; bottom: 0; width: 220px; max-width: 76vw; background: var(--drawer-bg); border-right: 1px solid var(--border); z-index: 130; transform: translateX(-100%); transition: transform 0.2s ease; display: flex; flex-direction: column; font-family: sans-serif; }
+body.toc-open .toc-drawer { transform: translateX(0); }
+.toc-header { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--border); font-size: 13px; color: var(--muted); gap: 8px; }
+.toc-header-title { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.toc-current { font-size: 11px; color: var(--text); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.toc-close { background: none; border: none; color: var(--text); font-size: 18px; line-height: 1; cursor: pointer; padding: 0 4px; flex-shrink: 0; }
+.toc-list { overflow-y: auto; padding: 8px 0; flex: 1; }
+.toc-item { display: block; padding: 8px 16px; color: var(--text); text-decoration: none; font-size: 13px; border-left: 2px solid transparent; border-bottom: 1px solid transparent; }
+.toc-item:hover { background: var(--user-bg); }
+.toc-item.active { background: var(--user-bg); border-left-color: var(--accent, var(--text)); font-weight: 600; }${dotRailStyleCss}`;
+
+            const dotRailHtml = enableDotRail ? `
+<nav class="toc-rail" aria-label="常驻层数导航">${railDotsHtml}</nav>
+<div id="toc-rail-popover" class="toc-rail-popover" aria-hidden="true">
+    <div class="toc-rail-pop-title"></div>
+    <div class="toc-rail-pop-preview"></div>
+    <div class="toc-rail-pop-meta"></div>
+</div>` : '';
 
             tocDrawerHtml = `
 <button class="toc-toggle" aria-label="打开目录" onclick="document.body.classList.toggle('toc-open'); if(document.body.classList.contains('toc-open')) { const a = document.querySelector('.toc-item.active'); if (a) a.scrollIntoView({ block: 'nearest' }); }"><span></span><span></span><span></span></button>
@@ -2161,13 +2184,7 @@ body.toc-open .toc-drawer { transform: translateX(0); }
         <button class="toc-close" aria-label="关闭目录" onclick="document.body.classList.remove('toc-open')">&times;</button>
     </div>
     <nav class="toc-list">${tocLinksHtml}</nav>
-</aside>
-<nav class="toc-rail" aria-label="常驻层数导航">${railDotsHtml}</nav>
-<div id="toc-rail-popover" class="toc-rail-popover" aria-hidden="true">
-    <div class="toc-rail-pop-title"></div>
-    <div class="toc-rail-pop-preview"></div>
-    <div class="toc-rail-pop-meta"></div>
-</div>`;
+</aside>${dotRailHtml}`;
 
             tocScriptHtml = `
 const tocItems = Array.from(document.querySelectorAll('.toc-item'));
@@ -2268,8 +2285,17 @@ document.addEventListener('keydown', (e) => {
 <style>
 ${safeImportedCss ? safeImportedCss + '\n' : ''}${themeCssRules}
 body { margin: 0; background: var(--bg); color: var(--text); font-family: ${bodyFontFamily}; line-height: 1.85; font-size: 17px; transition: background 0.2s, color 0.2s; }${tocStyleCss}
-.toolbar { position: fixed; top: 14px; right: 16px; display: flex; gap: 8px; z-index: 100; }
-.toolbar button, .toolbar select { background: var(--bg); color: var(--text); border: 1px solid var(--border); padding: 4px 10px; font-size: 12px; cursor: pointer; font-family: sans-serif; }
+.toolbar { position: fixed; top: 14px; right: 16px; z-index: 120; font-family: sans-serif; }
+.toolbar-menu-btn { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 5px; width: 32px; height: 28px; display: flex; justify-content: center; align-items: center; gap: 3px; padding: 0; cursor: pointer; }
+.toolbar-menu-btn span { display: block; width: 3.5px; height: 3.5px; border-radius: 50%; background: var(--text); }
+.toolbar-dropdown { position: absolute; top: calc(100% + 6px); right: 0; min-width: 168px; background: var(--drawer-bg); border: 1px solid var(--border); border-radius: 5px; box-shadow: 0 8px 24px rgba(0,0,0,0.14); padding: 6px; display: none; flex-direction: column; gap: 5px; }
+.toolbar.open .toolbar-dropdown { display: flex; }
+.toolbar-dropdown button { width: 100%; text-align: left; background: transparent; color: var(--text); border: 1px solid var(--border); border-radius: 5px; padding: 6px 10px; font-size: 12px; cursor: pointer; font-family: sans-serif; display: flex; justify-content: space-between; align-items: center; }
+.toolbar-dropdown button:hover { background: var(--user-bg); }
+.toolbar-dropdown button.is-active { background: var(--user-bg); border-color: var(--accent, var(--text)); font-weight: 600; }
+.toolbar-dropdown button.is-active::after { content: "✓"; font-size: 11px; }
+.toolbar-theme-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 6px 2px; font-size: 12px; color: var(--muted); }
+.toolbar-select { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 5px; padding: 4px 8px; font-size: 12px; cursor: pointer; font-family: sans-serif; flex: 1; min-width: 0; }
 .container { max-width: 680px; margin: 0 auto; padding: 56px 20px 80px; }
 header { border-bottom: 1px solid var(--accent, var(--text)); padding-bottom: 16px; margin-bottom: 40px; }
 header h1 { margin: 0 0 6px; font-size: 24px; font-weight: normal; }
@@ -2284,13 +2310,13 @@ header h1 { margin: 0 0 6px; font-size: 24px; font-weight: normal; }
 .msg:last-child { margin-bottom: 0; }
 .role { display: flex; align-items: center; gap: 8px; font-size: 12px; letter-spacing: 0.08em; color: var(--muted); margin-bottom: 8px; font-family: sans-serif; font-weight: 600; }
 .role-avatar { width: 26px; height: 26px; border-radius: 50%; object-fit: cover; border: 1px solid var(--border); flex-shrink: 0; }
-.msg.user { background: var(--user-bg); padding: 16px 20px; border-left: 2px solid var(--accent, var(--text)); }
+.msg.user { background: var(--user-bg); padding: 16px 20px; border-left: 2px solid var(--accent, var(--text)); border-radius: 5px; }
 .content p { margin: 0 0 1em; }
 .content p:last-child { margin-bottom: 0; }
 .content em { color: var(--em, inherit); }
 .widget-box { margin: 10px 0; width: 100%; }
 .pce-widget-frame { width: 100%; height: 42px; border: none; display: block; background: transparent; }
-details { margin: 8px 0 12px; font-size: 13px; color: var(--muted); border: 1px solid var(--border); padding: 6px 10px; font-family: sans-serif; }
+details { margin: 8px 0 12px; font-size: 13px; color: var(--muted); border: 1px solid var(--border); border-radius: 5px; padding: 6px 10px; font-family: sans-serif; }
 summary { cursor: pointer; user-select: none; }
 details pre { white-space: pre-wrap; word-break: break-all; margin: 8px 0 0; font-size: 12px; }
 body.hide-user .msg.user { display: none; }
@@ -2302,10 +2328,16 @@ body.hide-widgets .widget-box { display: none; }
 </style>
 </head>
 <body data-theme="${escapeAttr(defaultTheme)}">${tocDrawerHtml}
-<div class="toolbar">
-    <button onclick="document.body.classList.toggle('hide-widgets')">显隐美化卡</button>
-    ${includeUser ? '<button onclick="document.body.classList.toggle(\'hide-user\')">仅看角色</button>' : ''}
-    <select class="toolbar-select" aria-label="切换配色" onchange="document.body.setAttribute('data-theme', this.value)">${themeOptionsHtml}</select>
+<div class="toolbar" id="pce-toolbar">
+    <button type="button" class="toolbar-menu-btn" aria-label="打开阅读菜单" onclick="document.getElementById('pce-toolbar').classList.toggle('open')"><span></span><span></span><span></span></button>
+    <div class="toolbar-dropdown">
+        <button type="button" onclick="document.body.classList.toggle('hide-widgets'); this.classList.toggle('is-active');">隐藏美化卡</button>
+        ${includeUser ? '<button type="button" onclick="document.body.classList.toggle(\'hide-user\'); this.classList.toggle(\'is-active\');">仅看角色</button>' : ''}
+        <label class="toolbar-theme-row">
+            <span>配色</span>
+            <select class="toolbar-select" aria-label="切换配色" onchange="document.body.setAttribute('data-theme', this.value)">${themeOptionsHtml}</select>
+        </label>
+    </div>
 </div>
 <div class="container">
     <header>
@@ -2315,6 +2347,18 @@ body.hide-widgets .widget-box { display: none; }
     <main>${bodyHtml}</main>
 </div>
 <script>${tocScriptHtml}
+document.addEventListener('click', (e) => {
+    const tb = document.getElementById('pce-toolbar');
+    if (tb && tb.classList.contains('open') && !tb.contains(e.target)) {
+        tb.classList.remove('open');
+    }
+});
+document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+        const tb = document.getElementById('pce-toolbar');
+        if (tb) tb.classList.remove('open');
+    }
+});
 function bindFrameResize(f) {
     const sync = () => {
         try {
@@ -2910,6 +2954,8 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
         const isPanel = Boolean(options.isPanel);
         const includeUser = settings.exportIncludeUser !== false;
         const showToc = settings.htmlShowToc !== false;
+        const enableDotRail = settings.htmlEnableDotRail !== false;
+        const dotRailMinWidth = normalizeDotRailMinWidth(settings.htmlDotRailMinWidth);
         const dividerMode = ['layer', 'number', 'line', 'none'].includes(settings.htmlLayerDividerMode)
             ? settings.htmlLayerDividerMode
             : (settings.htmlShowLayerDivider === false ? 'none' : 'layer');
@@ -3007,6 +3053,14 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
                         <input type="checkbox" id="${prefix}_html_show_toc" ${showToc ? 'checked' : ''}>
                         <span>生成层数跳转目录</span>
                     </label>
+                    <div id="${prefix}_dot_rail_opt" style="display:${showToc ? 'flex' : 'none'};align-items:center;gap:6px;flex-wrap:wrap;padding-left:20px;font-size:14px;">
+                        <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+                            <input type="checkbox" id="${prefix}_html_enable_dot_rail" ${enableDotRail ? 'checked' : ''}>
+                            <span>当视口宽度 ≥</span>
+                        </label>
+                        <input type="number" id="${prefix}_html_dot_rail_width" class="text_pole" style="width:66px;padding:2px 6px;margin:0;text-align:center;font-size:13px;" min="480" max="3840" step="20" value="${dotRailMinWidth}">
+                        <span>px 时启用左侧逐层圆点目录</span>
+                    </div>
                     <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:15px;">
                         <input type="checkbox" id="${prefix}_html_show_avatar" ${showAvatar ? 'checked' : ''}>
                         <span>包含角色头像（内嵌离线）</span>
@@ -3224,7 +3278,23 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
         $(`#${prefix}_html_show_toc`).on('change', function () {
             settings.htmlShowToc = $(this).is(':checked');
             saveSettings();
+            $(`#${prefix}_dot_rail_opt`).toggle(settings.htmlShowToc);
             $(`#${other}_html_show_toc`).prop('checked', settings.htmlShowToc);
+            $(`#${other}_dot_rail_opt`).toggle(settings.htmlShowToc);
+        });
+
+        $(`#${prefix}_html_enable_dot_rail`).on('change', function () {
+            settings.htmlEnableDotRail = $(this).is(':checked');
+            saveSettings();
+            $(`#${other}_html_enable_dot_rail`).prop('checked', settings.htmlEnableDotRail);
+        });
+
+        $(`#${prefix}_html_dot_rail_width`).on('change blur', function () {
+            const normalized = normalizeDotRailMinWidth($(this).val());
+            settings.htmlDotRailMinWidth = normalized;
+            $(this).val(normalized);
+            saveSettings();
+            $(`#${other}_html_dot_rail_width`).val(normalized);
         });
 
         $(`#${prefix}_html_divider_mode`).on('change', function () {
