@@ -975,41 +975,90 @@ jQuery(async () => {
     const exportRangeState = {
         chatKey: null,
         fromLayer: 0,
-        toLayer: 0
+        toLayer: 0,
+        selectedLayerNums: new Set(),
+        lastClickedLayer: null,
+        hasExplicitClear: false
     };
 
     function getChatKey(ctx = SillyTavern.getContext()) {
         return `${ctx.characterId ?? ''}_${ctx.groupId ?? ''}_${ctx.chatId ?? ''}`;
     }
 
+    function fillContiguousRangeSet(layerInfo, fromLayer, toLayer) {
+        const set = new Set();
+        (layerInfo.layers || []).forEach(l => {
+            if (l.layerNum >= fromLayer && l.layerNum <= toLayer) {
+                set.add(l.layerNum);
+            }
+        });
+        return set;
+    }
+
+    function setContiguousLayerRange(layerInfo, fromLayer, toLayer) {
+        const { minLayer, maxLayer } = layerInfo;
+        const clampedFrom = Math.max(minLayer, Math.min(maxLayer, fromLayer));
+        const clampedTo = Math.max(clampedFrom, Math.min(maxLayer, toLayer));
+        exportRangeState.chatKey = getChatKey();
+        exportRangeState.fromLayer = clampedFrom;
+        exportRangeState.toLayer = clampedTo;
+        exportRangeState.selectedLayerNums = fillContiguousRangeSet(layerInfo, clampedFrom, clampedTo);
+        exportRangeState.hasExplicitClear = exportRangeState.selectedLayerNums.size === 0;
+        exportRangeState.lastClickedLayer = null;
+    }
+
+    function updateRangeBoundsFromSelection(layerInfo) {
+        const validNums = (layerInfo.layers || [])
+            .map(l => l.layerNum)
+            .filter(n => exportRangeState.selectedLayerNums.has(n))
+            .sort((a, b) => a - b);
+        if (validNums.length > 0) {
+            exportRangeState.fromLayer = validNums[0];
+            exportRangeState.toLayer = validNums[validNums.length - 1];
+            exportRangeState.hasExplicitClear = false;
+        } else {
+            exportRangeState.fromLayer = layerInfo.minLayer;
+            exportRangeState.toLayer = layerInfo.maxLayer;
+            exportRangeState.hasExplicitClear = true;
+        }
+    }
+
     function syncExportRangeWithChat(layerInfo) {
         const key = getChatKey();
-        const { minLayer, maxLayer } = layerInfo;
+        const { minLayer, maxLayer, layers } = layerInfo;
+        const validSet = new Set((layers || []).map(l => l.layerNum));
+
         if (exportRangeState.chatKey !== key) {
             exportRangeState.chatKey = key;
             exportRangeState.fromLayer = minLayer;
             exportRangeState.toLayer = maxLayer;
+            exportRangeState.selectedLayerNums = new Set(validSet);
+            exportRangeState.lastClickedLayer = null;
+            exportRangeState.hasExplicitClear = false;
         } else {
-            if (exportRangeState.fromLayer === null || exportRangeState.fromLayer < minLayer || exportRangeState.fromLayer > maxLayer) {
-                exportRangeState.fromLayer = minLayer;
+            const pruned = new Set();
+            exportRangeState.selectedLayerNums.forEach(n => {
+                if (validSet.has(n)) pruned.add(n);
+            });
+            exportRangeState.selectedLayerNums = pruned;
+
+            if (pruned.size === 0 && !exportRangeState.hasExplicitClear && validSet.size > 0) {
+                exportRangeState.selectedLayerNums = new Set(validSet);
             }
-            if (exportRangeState.toLayer === null || exportRangeState.toLayer > maxLayer || exportRangeState.toLayer < minLayer) {
-                exportRangeState.toLayer = maxLayer;
-            }
-            if (exportRangeState.fromLayer > exportRangeState.toLayer) {
-                exportRangeState.fromLayer = minLayer;
-                exportRangeState.toLayer = maxLayer;
-            }
+            updateRangeBoundsFromSelection(layerInfo);
         }
-        return { ...exportRangeState };
+        return {
+            ...exportRangeState,
+            selectedLayerNums: new Set(exportRangeState.selectedLayerNums)
+        };
     }
 
     function getExportLayers(scanState) {
         const { layerInfo } = scanState;
-        const { fromLayer, toLayer } = syncExportRangeWithChat(layerInfo);
+        const { fromLayer, toLayer, selectedLayerNums } = syncExportRangeWithChat(layerInfo);
         const includeUser = settings.exportIncludeUser !== false;
         const selectedLayers = layerInfo.layers
-            .filter(l => l.layerNum >= fromLayer && l.layerNum <= toLayer)
+            .filter(l => selectedLayerNums.has(l.layerNum))
             .map(l => ({
                 ...l,
                 messages: includeUser ? l.messages : l.messages.filter(m => !m.is_user)
@@ -1018,14 +1067,60 @@ jQuery(async () => {
         return { selectedLayers, fromLayer, toLayer, includeUser };
     }
 
+    function getLayerPreviewText(layer, maxLen = 40) {
+        const msgs = layer?.messages || [];
+        if (!msgs.length) return '(空)';
+        const aiMsg = msgs.find(m => !m.is_user && String(m.mes || '').trim());
+        const target = aiMsg || msgs[0];
+        const raw = String(target?.mes || '')
+            .replace(/<!--[\s\S]*?-->/g, ' ')
+            .replace(/<(think|thinking|thought|analysis|style|script)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+            .replace(/```[\s\S]*?```/g, ' [代码块] ')
+            .replace(/<[^>]+>/g, ' ')
+            .replace(/[*_~`#>]+/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+        if (!raw) return '(仅标签/代码块)';
+        return raw.length > maxLen ? `${raw.slice(0, maxLen)}…` : raw;
+    }
+
+    function getLayerSearchText(layer) {
+        const body = (layer?.messages || []).map(m => `${m.name || ''} ${m.mes || ''}`).join('\n').toLowerCase();
+        return `${layer.label} #${layer.layerNum} ${body}`;
+    }
+
     function buildRangeLabel(selectedLayers) {
         if (!selectedLayers.length) return '0 层';
         const first = selectedLayers[0];
         const last = selectedLayers[selectedLayers.length - 1];
         if (first.isOpening && selectedLayers.length === 1) return '开场白';
-        const startText = first.isOpening ? '开场白' : `第 ${first.layerNum} 层`;
-        const endText = last.isOpening ? '开场白' : `第 ${last.layerNum} 层`;
-        return startText === endText ? startText : `${startText} – ${endText}`;
+
+        // Check if selectedLayers is contiguous by layerNum
+        const nums = selectedLayers.map(l => l.layerNum);
+        const segments = [];
+        let segStart = nums[0];
+        let segEnd = nums[0];
+        for (let i = 1; i < nums.length; i++) {
+            if (nums[i] === segEnd + 1) {
+                segEnd = nums[i];
+            } else {
+                segments.push([segStart, segEnd]);
+                segStart = nums[i];
+                segEnd = nums[i];
+            }
+        }
+        segments.push([segStart, segEnd]);
+
+        const fmtNum = n => (n === 0 ? '开场白' : `第 ${n} 层`);
+        if (segments.length === 1) {
+            const [s, e] = segments[0];
+            return s === e ? fmtNum(s) : `${fmtNum(s)} – ${fmtNum(e)}`;
+        }
+        if (segments.length <= 3) {
+            const segText = segments.map(([s, e]) => (s === e ? (s === 0 ? '开场白' : `${s}`) : `${s === 0 ? '开场白' : s}–${e}`)).join(', ');
+            return `第 ${segText} 层 (共 ${nums.length} 层)`;
+        }
+        return `${fmtNum(first.layerNum)} – ${fmtNum(last.layerNum)} (已选 ${nums.length} 层)`;
     }
 
     function exportAsHtml() {
@@ -1360,17 +1455,57 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
         downloadFile(`${name2}_${dateStr}.md`, mdLines.join('\n'), 'text/markdown;charset=utf-8');
     }
 
+    function renderLayerPickerList(prefix, layerInfo, selectedSet) {
+        const $list = $(`#${prefix}_layer_list`);
+        if (!$list.length) return;
+        const layers = layerInfo.layers || [];
+        if (!layers.length) {
+            $list.html('<div style="padding:8px;opacity:0.65;font-size:12px;text-align:center;">暂无可选楼层</div>');
+            return;
+        }
+
+        const keyword = String($(`#${prefix}_layer_search`).val() || '').trim().toLowerCase();
+        const rowsHtml = layers.map(layer => {
+            if (keyword) {
+                const searchText = getLayerSearchText(layer);
+                if (!searchText.includes(keyword)) return '';
+            }
+            const checked = selectedSet.has(layer.layerNum);
+            const badgeText = layer.isOpening ? '开场白' : `#${layer.layerNum}`;
+            const preview = getLayerPreviewText(layer, 44);
+            return `
+            <label class="pce-layer-row${checked ? ' is-selected' : ''}" data-layer-num="${layer.layerNum}">
+                <input type="checkbox" class="pce-layer-cb" data-layer-num="${layer.layerNum}" ${checked ? 'checked' : ''}>
+                <span class="pce-layer-badge${layer.isOpening ? ' is-opening' : ''}">${escapeHtml(badgeText)}</span>
+                <span class="pce-layer-preview" title="${escapeAttr(preview)}">${escapeHtml(preview)}</span>
+            </label>`;
+        }).filter(Boolean).join('');
+
+        $list.html(rowsHtml || '<div style="padding:8px;opacity:0.65;font-size:12px;text-align:center;">没有匹配的楼层</div>');
+    }
+
     function syncLayerInputsUI(layerInfo) {
         const range = syncExportRangeWithChat(layerInfo);
-        const { hasOpening, minLayer, maxLayer } = layerInfo;
+        const { hasOpening, minLayer, maxLayer, layers } = layerInfo;
+        const totalLayers = layers.length;
+        const selectedLayers = layers.filter(l => range.selectedLayerNums.has(l.layerNum));
+        const selectedCount = selectedLayers.length;
+
         const summaryText = maxLayer > 0
             ? `共 ${maxLayer} 层${hasOpening ? '（0 = 开场白）' : ''}`
             : (hasOpening ? '仅含开场白 (0)' : '暂无记录');
+        const rangeLabel = selectedCount === 0
+            ? '未选择任何楼层'
+            : (selectedCount === totalLayers ? `全部 (${totalLayers} 层)` : buildRangeLabel(selectedLayers));
 
         ['pce_panel', 'pce_popup'].forEach(prefix => {
             const $from = $(`#${prefix}_from_layer`);
             const $to = $(`#${prefix}_to_layer`);
             const $sum = $(`#${prefix}_layer_summary`);
+            const $pickerCount = $(`#${prefix}_picker_count`);
+            const $footerInfo = $(`#${prefix}_footer_range_info`);
+            const $noOpenBtn = $(`#${prefix}_range_no_opening`);
+
             if ($from.length) {
                 $from.attr('min', minLayer).attr('max', maxLayer).val(range.fromLayer);
             }
@@ -1380,6 +1515,16 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
             if ($sum.length) {
                 $sum.text(summaryText);
             }
+            if ($pickerCount.length) {
+                $pickerCount.text(`已选 ${selectedCount}/${totalLayers} 层`);
+            }
+            if ($footerInfo.length) {
+                $footerInfo.text(rangeLabel);
+            }
+            if ($noOpenBtn.length) {
+                $noOpenBtn.prop('disabled', !hasOpening || maxLayer <= 0);
+            }
+            renderLayerPickerList(prefix, layerInfo, range.selectedLayerNums);
         });
     }
 
@@ -1716,6 +1861,24 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
             .pce-setting-row:last-child { margin-bottom: 0; }
             .pce-font-detect-box { margin: 6px 0 8px; padding: 6px 8px; border-radius: 4px; border: 1px dashed var(--SmartThemeBorderColor); font-size: 12px; line-height: 1.5; }
             .pce-field-label { display: block; font-size: 12px; opacity: 0.85; margin-bottom: 4px; }
+            .pce-quick-btns { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; }
+            .pce-quick-btns .menu_button { padding: 2px 8px; font-size: 11.5px; }
+            .pce-layer-picker { margin-top: 8px; border: 1px solid var(--SmartThemeBorderColor); border-radius: 5px; background: rgba(0, 0, 0, 0.12); }
+            .pce-layer-picker > summary { cursor: pointer; padding: 6px 9px; font-size: 12px; display: flex; align-items: center; justify-content: space-between; user-select: none; list-style: none; }
+            .pce-layer-picker > summary::-webkit-details-marker { display: none; }
+            .pce-layer-picker-body { padding: 7px 8px; border-top: 1px solid var(--SmartThemeBorderColor); display: flex; flex-direction: column; gap: 6px; }
+            .pce-layer-toolbar { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+            .pce-layer-toolbar .menu_button { padding: 2px 7px; font-size: 11.5px; }
+            .pce-layer-list { max-height: 200px; overflow-y: auto; border: 1px solid var(--SmartThemeBorderColor); border-radius: 4px; padding: 3px; display: flex; flex-direction: column; gap: 2px; }
+            .pce-layer-row { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 4px; cursor: pointer; font-size: 12px; user-select: none; }
+            .pce-layer-row:hover { background: rgba(255, 255, 255, 0.06); }
+            .pce-layer-row.is-selected { background: rgba(74, 158, 255, 0.12); }
+            .pce-layer-cb { margin: 0; cursor: pointer; flex-shrink: 0; }
+            .pce-layer-badge { font-size: 11px; font-weight: 600; padding: 1px 5px; border-radius: 3px; background: rgba(74, 158, 255, 0.18); flex-shrink: 0; }
+            .pce-layer-badge.is-opening { background: rgba(16, 185, 129, 0.2); }
+            .pce-layer-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.85; }
+            .pce-footer-range { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; opacity: 0.85; margin-top: 8px; padding: 4px 2px; }
+            .pce-link-btn { background: none; border: none; color: var(--SmartThemeQuoteColor, #4a9eff); cursor: pointer; padding: 0; font-size: 12px; text-decoration: underline; }
         </style>`;
         $('head').append(styleHtml);
     }
@@ -1777,7 +1940,7 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
 
         <div id="${prefix}_tab_settings" class="pce-tab-panel">
             ${panelOnlySettingsHtml}
-            <div class="pce-setting-card">
+            <div class="pce-setting-card" id="${prefix}_range_card">
                 <div class="pce-setting-title">
                     <span>导出范围与内容</span>
                     <span id="${prefix}_layer_summary" style="font-size:12px;font-weight:normal;opacity:0.7;"></span>
@@ -1788,12 +1951,32 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
                     <span>层 至 第</span>
                     <input type="number" id="${prefix}_to_layer" class="text_pole" style="width:64px;padding:3px 6px;margin:0;text-align:center;" min="0" value="0">
                     <span>层</span>
-                    <button type="button" id="${prefix}_reset_range" class="menu_button" style="padding:2px 8px;font-size:12px;margin-left:auto;">全部</button>
+                </div>
+                <div class="pce-quick-btns">
+                    <button type="button" id="${prefix}_reset_range" class="menu_button">全部</button>
+                    <button type="button" id="${prefix}_range_no_opening" class="menu_button">不含开场白</button>
+                    <button type="button" id="${prefix}_range_recent_10" class="menu_button">最近 10 层</button>
+                    <button type="button" id="${prefix}_range_recent_20" class="menu_button">最近 20 层</button>
                 </div>
                 <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px;">
                     <input type="checkbox" id="${prefix}_include_user" ${includeUser ? 'checked' : ''}>
                     <span>导出用户消息（User）</span>
                 </label>
+                <details class="pce-layer-picker" id="${prefix}_layer_picker">
+                    <summary>
+                        <span>可视化点选楼层（支持搜索 / Shift 连选）</span>
+                        <span id="${prefix}_picker_count" style="opacity:0.75;">已选 0/0 层</span>
+                    </summary>
+                    <div class="pce-layer-picker-body">
+                        <div class="pce-layer-toolbar">
+                            <input type="text" id="${prefix}_layer_search" class="text_pole" style="flex:1;min-width:120px;padding:3px 7px;margin:0;font-size:12px;" placeholder="搜剧情关键词或 #层号...">
+                            <button type="button" id="${prefix}_layer_sel_all" class="menu_button">全选</button>
+                            <button type="button" id="${prefix}_layer_sel_invert" class="menu_button">反选</button>
+                            <button type="button" id="${prefix}_layer_sel_none" class="menu_button">清空</button>
+                        </div>
+                        <div class="pce-layer-list" id="${prefix}_layer_list"></div>
+                    </div>
+                </details>
             </div>
 
             <div class="pce-setting-card">
@@ -1879,9 +2062,7 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
             if (fromVal > toVal) {
                 toVal = fromVal;
             }
-            exportRangeState.chatKey = getChatKey();
-            exportRangeState.fromLayer = fromVal;
-            exportRangeState.toLayer = toVal;
+            setContiguousLayerRange(layerInfo, fromVal, toVal);
             syncLayerInputsUI(layerInfo);
         };
 
@@ -1889,10 +2070,112 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
 
         $(`#${prefix}_reset_range`).on('click', () => {
             const { layerInfo } = scanChatState();
-            exportRangeState.chatKey = getChatKey();
-            exportRangeState.fromLayer = layerInfo.minLayer;
-            exportRangeState.toLayer = layerInfo.maxLayer;
+            setContiguousLayerRange(layerInfo, layerInfo.minLayer, layerInfo.maxLayer);
             syncLayerInputsUI(layerInfo);
+        });
+
+        $(`#${prefix}_range_no_opening`).on('click', () => {
+            const { layerInfo } = scanChatState();
+            if (layerInfo.maxLayer <= 0) return;
+            setContiguousLayerRange(layerInfo, Math.max(1, layerInfo.minLayer), layerInfo.maxLayer);
+            syncLayerInputsUI(layerInfo);
+        });
+
+        const selectRecentLayers = count => {
+            const { layerInfo } = scanChatState();
+            const nums = layerInfo.layers.map(l => l.layerNum);
+            if (!nums.length) return;
+            const startIdx = Math.max(0, nums.length - count);
+            setContiguousLayerRange(layerInfo, nums[startIdx], nums[nums.length - 1]);
+            syncLayerInputsUI(layerInfo);
+        };
+
+        $(`#${prefix}_range_recent_10`).on('click', () => selectRecentLayers(10));
+        $(`#${prefix}_range_recent_20`).on('click', () => selectRecentLayers(20));
+
+        $(`#${prefix}_layer_search`).on('input', () => {
+            const { layerInfo } = scanChatState();
+            const range = syncExportRangeWithChat(layerInfo);
+            renderLayerPickerList(prefix, layerInfo, range.selectedLayerNums);
+        });
+
+        $(`#${prefix}_layer_sel_all`).on('click', () => {
+            const { layerInfo } = scanChatState();
+            setContiguousLayerRange(layerInfo, layerInfo.minLayer, layerInfo.maxLayer);
+            syncLayerInputsUI(layerInfo);
+        });
+
+        $(`#${prefix}_layer_sel_none`).on('click', () => {
+            const { layerInfo } = scanChatState();
+            exportRangeState.chatKey = getChatKey();
+            exportRangeState.selectedLayerNums = new Set();
+            exportRangeState.lastClickedLayer = null;
+            updateRangeBoundsFromSelection(layerInfo);
+            syncLayerInputsUI(layerInfo);
+        });
+
+        $(`#${prefix}_layer_sel_invert`).on('click', () => {
+            const { layerInfo } = scanChatState();
+            const range = syncExportRangeWithChat(layerInfo);
+            const next = new Set();
+            layerInfo.layers.forEach(l => {
+                if (!range.selectedLayerNums.has(l.layerNum)) {
+                    next.add(l.layerNum);
+                }
+            });
+            exportRangeState.selectedLayerNums = next;
+            exportRangeState.lastClickedLayer = null;
+            updateRangeBoundsFromSelection(layerInfo);
+            syncLayerInputsUI(layerInfo);
+        });
+
+        $(`#${prefix}_layer_list`).on('click', '.pce-layer-row', function (e) {
+            e.preventDefault();
+            const layerNum = parseInt($(this).data('layer-num'), 10);
+            if (Number.isNaN(layerNum)) return;
+
+            const { layerInfo } = scanChatState();
+            syncExportRangeWithChat(layerInfo);
+            const orderedNums = layerInfo.layers.map(l => l.layerNum);
+            const targetChecked = !exportRangeState.selectedLayerNums.has(layerNum);
+
+            if (e.shiftKey && exportRangeState.lastClickedLayer !== null) {
+                const startIdx = orderedNums.indexOf(exportRangeState.lastClickedLayer);
+                const endIdx = orderedNums.indexOf(layerNum);
+                if (startIdx !== -1 && endIdx !== -1) {
+                    const low = Math.min(startIdx, endIdx);
+                    const high = Math.max(startIdx, endIdx);
+                    for (let i = low; i <= high; i++) {
+                        if (targetChecked) {
+                            exportRangeState.selectedLayerNums.add(orderedNums[i]);
+                        } else {
+                            exportRangeState.selectedLayerNums.delete(orderedNums[i]);
+                        }
+                    }
+                } else if (targetChecked) {
+                    exportRangeState.selectedLayerNums.add(layerNum);
+                } else {
+                    exportRangeState.selectedLayerNums.delete(layerNum);
+                }
+            } else if (targetChecked) {
+                exportRangeState.selectedLayerNums.add(layerNum);
+            } else {
+                exportRangeState.selectedLayerNums.delete(layerNum);
+            }
+
+            exportRangeState.lastClickedLayer = layerNum;
+            updateRangeBoundsFromSelection(layerInfo);
+            syncLayerInputsUI(layerInfo);
+        });
+
+        $(`#${prefix}_jump_range`).on('click', () => {
+            $(`#${prefix}_tabs .pce-tab-btn[data-tab="settings"]`).trigger('click');
+            const $picker = $(`#${prefix}_layer_picker`);
+            if ($picker.length) $picker.prop('open', true);
+            const cardEl = document.getElementById(`${prefix}_range_card`);
+            if (cardEl && typeof cardEl.scrollIntoView === 'function') {
+                cardEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            }
         });
 
         $(`#${prefix}_include_user`).on('change', function () {
@@ -2000,7 +2283,11 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
         <div style="text-align:left;padding:6px;">
             <h3 style="margin-top:0;margin-bottom:8px;">导出美化存档</h3>
             ${buildFilterControlsHtml('pce_popup', { isPanel: false })}
-            <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:12px;">
+            <div class="pce-footer-range">
+                <span>导出范围：<strong id="pce_popup_footer_range_info">全部</strong></span>
+                <button type="button" id="pce_popup_jump_range" class="pce-link-btn">调整范围</button>
+            </div>
+            <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:6px;">
                 <button id="pce_popup_md" class="menu_button">导出 Markdown</button>
                 <button id="pce_popup_html" class="menu_button">导出 HTML</button>
             </div>
@@ -2027,7 +2314,11 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
                 <div class="inline-drawer-content" style="padding:10px 4px;">
                     ${buildFilterControlsHtml('pce_panel', { isPanel: true })}
 
-                    <div style="display:flex;gap:8px;margin-top:10px;">
+                    <div class="pce-footer-range">
+                        <span>导出范围：<strong id="pce_panel_footer_range_info">全部</strong></span>
+                        <button type="button" id="pce_panel_jump_range" class="pce-link-btn">调整范围</button>
+                    </div>
+                    <div style="display:flex;gap:8px;margin-top:6px;">
                         <button id="pce_panel_md" class="menu_button" style="flex:1;">导出 Markdown</button>
                         <button id="pce_panel_html" class="menu_button" style="flex:1;">导出 HTML</button>
                     </div>
