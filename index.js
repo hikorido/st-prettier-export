@@ -27,7 +27,7 @@ jQuery(async () => {
         ruleActions: {},
         selectedRegexIds: [],
         presetConfigs: {},
-        htmlWidgetMode: 'render'
+        exportIncludeUser: true
     };
 
     const context = SillyTavern.getContext();
@@ -317,6 +317,9 @@ jQuery(async () => {
         if (settings.tagActions[key]) {
             return settings.tagActions[key];
         }
+        if (tagItem.type === 'raw_html') {
+            return settings.htmlWidgetMode === 'strip' ? 'strip' : 'apply';
+        }
         if (tagItem.type === 'comment') return 'strip';
         if (['content', 'story', 'text', 'output', 'response', 'novel', 'chapter', '本轮用户输入'].includes(tagItem.lower)) {
             return 'unwrap';
@@ -345,9 +348,45 @@ jQuery(async () => {
         'statusplaceholderimpl'
     ]);
 
+    function buildChatLayers(messages) {
+        const layers = [];
+        let currentLayer = null;
+        let roundNum = 0;
+
+        (messages || []).forEach(m => {
+            const isUser = Boolean(m.is_user);
+            if (isUser) {
+                roundNum += 1;
+                currentLayer = {
+                    layerNum: roundNum,
+                    isOpening: false,
+                    label: `第 ${roundNum} 层`,
+                    messages: [m]
+                };
+                layers.push(currentLayer);
+            } else if (!currentLayer) {
+                currentLayer = {
+                    layerNum: 0,
+                    isOpening: true,
+                    label: '开场白',
+                    messages: [m]
+                };
+                layers.push(currentLayer);
+            } else {
+                currentLayer.messages.push(m);
+            }
+        });
+
+        const hasOpening = layers.length > 0 && layers[0].isOpening;
+        const maxLayer = roundNum;
+        const minLayer = hasOpening ? 0 : (maxLayer > 0 ? 1 : 0);
+        return { layers, hasOpening, minLayer, maxLayer };
+    }
+
     function scanChatState() {
         const { chat } = SillyTavern.getContext();
         const messages = Array.isArray(chat) ? chat.filter(m => !m.is_system) : [];
+        const layerInfo = buildChatLayers(messages);
         const presetCfg = syncPresetConfigs();
         const { displayScripts, ignoredScripts } = getCategorizedRegexScripts(messages);
         const tagMap = new Map();
@@ -379,7 +418,22 @@ jQuery(async () => {
 
         messages.forEach(m => {
             const isUser = Boolean(m.is_user);
-            let text = (m.mes || '').replace(/```[\s\S]*?```/g, s => ' '.repeat(s.length));
+            const rawMes = m.mes || '';
+            const rawHtmlMatches = rawMes.match(/```html\s*[\s\S]*?```/gi);
+            if (rawHtmlMatches && rawHtmlMatches.length > 0) {
+                const rawItem = ensureTag('raw_html', 'html', '原文自带 HTML 代码块');
+                if (rawItem) {
+                    rawItem.count += rawHtmlMatches.length;
+                    if (isUser) {
+                        rawItem.userCount += rawHtmlMatches.length;
+                    } else {
+                        rawItem.aiCount += rawHtmlMatches.length;
+                    }
+                    topLevelKeys.add(rawItem.key);
+                }
+            }
+
+            let text = rawMes.replace(/```[\s\S]*?```/g, s => ' '.repeat(s.length));
             const spans = [];
 
             const recordCount = (item) => {
@@ -476,7 +530,7 @@ jQuery(async () => {
                 item.children = Array.from(cSet).map(k => tagMap.get(k)).filter(Boolean);
             }
 
-            if (item.type !== 'comment') {
+            if (item.type !== 'comment' && item.type !== 'raw_html') {
                 const nameEsc = escapeRegExp(item.name);
                 const patternCheck = item.type === 'angle'
                     ? new RegExp(`<\\s*${nameEsc}\\b`, 'i')
@@ -504,7 +558,8 @@ jQuery(async () => {
             tags: Array.from(tagMap.values()).sort((a, b) => b.count - a.count),
             displayScripts,
             ignoredScripts,
-            presetCfg
+            presetCfg,
+            layerInfo
         };
     }
 
@@ -516,12 +571,19 @@ jQuery(async () => {
         return new RegExp(regexStr, 'g');
     }
 
-    function extractHtmlWidgets(text, widgetsOut) {
-        return text.replace(/```html\s*([\s\S]*?)```/gi, (_, htmlCode) => {
-            if (settings.htmlWidgetMode === 'render') {
+    function extractHtmlWidgets(text, widgetsOut, mode = 'apply', collapsedBlocks = null, isMarkdownExport = false) {
+        if (mode === 'keep') return text;
+        return text.replace(/```html\s*([\s\S]*?)```/gi, (matched, htmlCode) => {
+            if (mode === 'apply') {
                 const idx = widgetsOut.length;
                 widgetsOut.push(htmlCode.trim());
                 return `\n\n__PCE_WIDGET_${idx}__\n\n`;
+            }
+            if (mode === 'collapse' && collapsedBlocks && !isMarkdownExport && matched.trim()) {
+                collapsedBlocks.push({
+                    title: 'HTML 代码块',
+                    content: escapeHtml(matched.trim())
+                });
             }
             return '';
         });
@@ -609,9 +671,11 @@ jQuery(async () => {
         const { tags = [], displayScripts = [], presetCfg = null } = scanState || {};
 
         text = text.replace(/<StatusPlaceHolderImpl\s*\/?>/gi, '');
-        text = extractHtmlWidgets(text, widgets);
+        const rawHtmlItem = tags.find(item => item.type === 'raw_html');
+        const rawHtmlAction = rawHtmlItem ? getTagAction(rawHtmlItem, presetCfg) : 'apply';
+        text = extractHtmlWidgets(text, widgets, rawHtmlAction, collapsedBlocks, isMarkdownExport);
 
-        const standaloneTags = tags.filter(item => !item.matchedRegex);
+        const standaloneTags = tags.filter(item => !item.matchedRegex && item.type !== 'raw_html');
 
         standaloneTags.forEach(item => {
             const action = getTagAction(item, presetCfg);
@@ -663,9 +727,6 @@ jQuery(async () => {
                 text = text.replace(regex, (...args) => {
                     const matched = args[0];
                     if (script.isBeautify) {
-                        if (settings.htmlWidgetMode === 'strip') {
-                            return '';
-                        }
                         let rendered = replaceStr.replace(/\{\{match\}\}/gi, matched);
                         rendered = rendered.replace(/\$(\d+)/g, (_, n) => args[Number(n)] ?? '');
                         return rendered;
@@ -680,7 +741,7 @@ jQuery(async () => {
                     }
                 });
 
-                text = extractHtmlWidgets(text, widgets);
+                text = extractHtmlWidgets(text, widgets, 'apply', collapsedBlocks, isMarkdownExport);
             } catch (e) {
                 console.warn('[PrettyChatExport] Regex parse error:', script.scriptName, e);
             }
@@ -729,6 +790,62 @@ jQuery(async () => {
         URL.revokeObjectURL(url);
     }
 
+    const exportRangeState = {
+        chatKey: null,
+        fromLayer: 0,
+        toLayer: 0
+    };
+
+    function getChatKey(ctx = SillyTavern.getContext()) {
+        return `${ctx.characterId ?? ''}_${ctx.groupId ?? ''}_${ctx.chatId ?? ''}`;
+    }
+
+    function syncExportRangeWithChat(layerInfo) {
+        const key = getChatKey();
+        const { minLayer, maxLayer } = layerInfo;
+        if (exportRangeState.chatKey !== key) {
+            exportRangeState.chatKey = key;
+            exportRangeState.fromLayer = minLayer;
+            exportRangeState.toLayer = maxLayer;
+        } else {
+            if (exportRangeState.fromLayer === null || exportRangeState.fromLayer < minLayer || exportRangeState.fromLayer > maxLayer) {
+                exportRangeState.fromLayer = minLayer;
+            }
+            if (exportRangeState.toLayer === null || exportRangeState.toLayer > maxLayer || exportRangeState.toLayer < minLayer) {
+                exportRangeState.toLayer = maxLayer;
+            }
+            if (exportRangeState.fromLayer > exportRangeState.toLayer) {
+                exportRangeState.fromLayer = minLayer;
+                exportRangeState.toLayer = maxLayer;
+            }
+        }
+        return { ...exportRangeState };
+    }
+
+    function getExportLayers(scanState) {
+        const { layerInfo } = scanState;
+        const { fromLayer, toLayer } = syncExportRangeWithChat(layerInfo);
+        const includeUser = settings.exportIncludeUser !== false;
+        const selectedLayers = layerInfo.layers
+            .filter(l => l.layerNum >= fromLayer && l.layerNum <= toLayer)
+            .map(l => ({
+                ...l,
+                messages: includeUser ? l.messages : l.messages.filter(m => !m.is_user)
+            }))
+            .filter(l => l.messages.length > 0);
+        return { selectedLayers, fromLayer, toLayer, includeUser };
+    }
+
+    function buildRangeLabel(selectedLayers) {
+        if (!selectedLayers.length) return '0 层';
+        const first = selectedLayers[0];
+        const last = selectedLayers[selectedLayers.length - 1];
+        if (first.isOpening && selectedLayers.length === 1) return '开场白';
+        const startText = first.isOpening ? '开场白' : `第 ${first.layerNum} 层`;
+        const endText = last.isOpening ? '开场白' : `第 ${last.layerNum} 层`;
+        return startText === endText ? startText : `${startText} – ${endText}`;
+    }
+
     function exportAsHtml() {
         const { chat, name1, name2 } = SillyTavern.getContext();
         if (!chat || chat.length === 0) {
@@ -736,28 +853,78 @@ jQuery(async () => {
             return;
         }
         const scanState = scanChatState();
-        const messages = chat.filter(m => !m.is_system);
+        const { selectedLayers, includeUser } = getExportLayers(scanState);
+        if (selectedLayers.length === 0) {
+            toastr.warning('所选层数范围内没有可导出的消息');
+            return;
+        }
         const dateStr = new Date().toISOString().slice(0, 10);
+        let exportedMsgCount = 0;
+        const renderedTurns = [];
 
-        const bodyHtml = messages.map(m => {
-            const isUser = Boolean(m.is_user);
-            const sender = escapeHtml(m.name || (isUser ? name1 : name2));
-            const { cleanText, collapsedBlocks, widgets } = parseMessage(m.mes, false, scanState);
+        selectedLayers.forEach(layer => {
+            const msgsHtml = layer.messages.map(m => {
+                const isUser = Boolean(m.is_user);
+                const sender = escapeHtml(m.name || (isUser ? name1 : name2));
+                const { cleanText, collapsedBlocks, widgets } = parseMessage(m.mes, false, scanState);
 
-            const detailsHtml = collapsedBlocks.map(b =>
-                `<details><summary>${b.title}</summary><pre>${b.content}</pre></details>`
-            ).join('');
+                const detailsHtml = collapsedBlocks.map(b =>
+                    `<details><summary>${b.title}</summary><pre>${b.content}</pre></details>`
+                ).join('');
 
-            const contentHtml = formatContentWithWidgets(cleanText, widgets);
-            if (!detailsHtml && !contentHtml) return '';
+                const contentHtml = formatContentWithWidgets(cleanText, widgets);
+                if (!detailsHtml && !contentHtml) return '';
+                exportedMsgCount += 1;
 
-            return `
-            <article class="msg ${isUser ? 'user' : 'char'}">
-                <div class="role">${sender}</div>
-                ${detailsHtml}
-                <div class="content">${contentHtml}</div>
-            </article>`;
-        }).join('\n');
+                return `
+                <article class="msg ${isUser ? 'user' : 'char'}">
+                    <div class="role">${sender}</div>
+                    ${detailsHtml}
+                    <div class="content">${contentHtml}</div>
+                </article>`;
+            }).filter(Boolean).join('\n');
+
+            if (msgsHtml) {
+                renderedTurns.push({
+                    layerNum: layer.layerNum,
+                    isOpening: layer.isOpening,
+                    html: `<section class="turn" id="layer-${layer.layerNum}">${msgsHtml}</section>`
+                });
+            }
+        });
+
+        if (renderedTurns.length === 0) {
+            toastr.warning('过滤后没有可导出的内容');
+            return;
+        }
+
+        const tocItems = [];
+        const openingTurn = renderedTurns.find(t => t.isOpening);
+        if (openingTurn) {
+            tocItems.push({ id: `layer-${openingTurn.layerNum}`, label: '开场白' });
+        }
+        const roundTurns = renderedTurns.filter(t => !t.isOpening);
+        const bucketMap = new Map();
+        roundTurns.forEach(t => {
+            const bucketIdx = Math.floor((t.layerNum - 1) / 10);
+            if (!bucketMap.has(bucketIdx)) {
+                bucketMap.set(bucketIdx, []);
+            }
+            bucketMap.get(bucketIdx).push(t);
+        });
+        bucketMap.forEach(group => {
+            const first = group[0].layerNum;
+            const last = group[group.length - 1].layerNum;
+            const label = first === last ? `第 ${first} 层` : `第 ${first} – ${last} 层`;
+            tocItems.push({ id: `layer-${first}`, label });
+        });
+
+        const tocLinksHtml = tocItems.map(item =>
+            `<a class="toc-item" href="#${item.id}">${escapeHtml(item.label)}</a>`
+        ).join('');
+
+        const bodyHtml = renderedTurns.map(t => t.html).join('\n');
+        const rangeText = buildRangeLabel(selectedLayers);
 
         const fullHtml = `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -766,16 +933,30 @@ jQuery(async () => {
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>${escapeHtml(name2)} - 聊天存档</title>
 <style>
-:root { --bg: #ffffff; --text: #1a1a1a; --muted: #666666; --border: #e0e0e0; --user-bg: #f6f6f6; }
-body.dark { --bg: #141414; --text: #e2e2e2; --muted: #888888; --border: #2e2e2e; --user-bg: #1e1e1e; }
+:root { --bg: #ffffff; --text: #1a1a1a; --muted: #666666; --border: #e0e0e0; --user-bg: #f6f6f6; --drawer-bg: rgba(255,255,255,0.97); }
+body.dark { --bg: #141414; --text: #e2e2e2; --muted: #888888; --border: #2e2e2e; --user-bg: #1e1e1e; --drawer-bg: rgba(20,20,20,0.97); }
 body { margin: 0; background: var(--bg); color: var(--text); font-family: "KingHwaOldSong", "Noto Serif SC", "Songti SC", serif; line-height: 1.85; font-size: 17px; transition: background 0.2s, color 0.2s; }
+.toc-toggle { position: fixed; top: 14px; left: 16px; z-index: 120; background: var(--bg); color: var(--text); border: 1px solid var(--border); width: 32px; height: 28px; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 4px; padding: 0; cursor: pointer; }
+.toc-toggle span { display: block; width: 14px; height: 1.5px; background: var(--text); }
+.toc-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.18); z-index: 110; opacity: 0; pointer-events: none; transition: opacity 0.2s; }
+body.toc-open .toc-backdrop { opacity: 1; pointer-events: auto; }
+.toc-drawer { position: fixed; top: 0; left: 0; bottom: 0; width: 220px; max-width: 76vw; background: var(--drawer-bg); border-right: 1px solid var(--border); z-index: 130; transform: translateX(-100%); transition: transform 0.2s ease; display: flex; flex-direction: column; font-family: sans-serif; }
+body.toc-open .toc-drawer { transform: translateX(0); }
+.toc-header { display: flex; justify-content: space-between; align-items: center; padding: 14px 16px; border-bottom: 1px solid var(--border); font-size: 13px; color: var(--muted); }
+.toc-close { background: none; border: none; color: var(--text); font-size: 18px; line-height: 1; cursor: pointer; padding: 0 4px; }
+.toc-list { overflow-y: auto; padding: 8px 0; flex: 1; }
+.toc-item { display: block; padding: 8px 16px; color: var(--text); text-decoration: none; font-size: 13px; border-bottom: 1px solid transparent; }
+.toc-item:hover { background: var(--user-bg); }
 .toolbar { position: fixed; top: 14px; right: 16px; display: flex; gap: 8px; z-index: 100; }
 .toolbar button { background: var(--bg); color: var(--text); border: 1px solid var(--border); padding: 4px 10px; font-size: 12px; cursor: pointer; font-family: sans-serif; }
 .container { max-width: 680px; margin: 0 auto; padding: 56px 20px 80px; }
 header { border-bottom: 1px solid var(--text); padding-bottom: 16px; margin-bottom: 40px; }
 header h1 { margin: 0 0 6px; font-size: 24px; font-weight: normal; }
 .meta { font-size: 12px; color: var(--muted); font-family: sans-serif; }
-.msg { margin-bottom: 34px; }
+.turn { scroll-margin-top: 56px; }
+.turn + .turn { border-top: 1px solid var(--border); padding-top: 28px; margin-top: 28px; }
+.msg { margin-bottom: 24px; }
+.msg:last-child { margin-bottom: 0; }
 .role { font-size: 12px; letter-spacing: 0.08em; color: var(--muted); margin-bottom: 8px; font-family: sans-serif; font-weight: 600; }
 .msg.user { background: var(--user-bg); padding: 16px 20px; border-left: 2px solid var(--text); }
 .content p { margin: 0 0 1em; }
@@ -794,19 +975,42 @@ body.hide-widgets .widget-box { display: none; }
 </style>
 </head>
 <body>
+<button class="toc-toggle" aria-label="打开目录" onclick="document.body.classList.toggle('toc-open')"><span></span><span></span><span></span></button>
+<div class="toc-backdrop" onclick="document.body.classList.remove('toc-open')"></div>
+<aside class="toc-drawer" aria-label="层数目录">
+    <div class="toc-header">
+        <span>目录 · ${escapeHtml(rangeText)}</span>
+        <button class="toc-close" aria-label="关闭目录" onclick="document.body.classList.remove('toc-open')">&times;</button>
+    </div>
+    <nav class="toc-list">${tocLinksHtml}</nav>
+</aside>
 <div class="toolbar">
     <button onclick="document.body.classList.toggle('hide-widgets')">显隐美化卡</button>
-    <button onclick="document.body.classList.toggle('hide-user')">仅看角色</button>
+    ${includeUser ? '<button onclick="document.body.classList.toggle(\'hide-user\')">仅看角色</button>' : ''}
     <button onclick="document.body.classList.toggle('dark')">日/夜</button>
 </div>
 <div class="container">
     <header>
         <h1>${escapeHtml(name2)}</h1>
-        <div class="meta">存档日期：${dateStr} · 共 ${messages.length} 条记录</div>
+        <div class="meta">存档日期：${dateStr} · ${escapeHtml(rangeText)} · 共 ${exportedMsgCount} 条记录</div>
     </header>
     <main>${bodyHtml}</main>
 </div>
 <script>
+document.querySelectorAll('.toc-item').forEach(link => {
+    link.addEventListener('click', (e) => {
+        const targetId = link.getAttribute('href').slice(1);
+        const el = document.getElementById(targetId);
+        if (el) {
+            e.preventDefault();
+            el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+        document.body.classList.remove('toc-open');
+    });
+});
+document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') document.body.classList.remove('toc-open');
+});
 function bindFrameResize(f) {
     const sync = () => {
         try {
@@ -867,38 +1071,78 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
             return;
         }
         const scanState = scanChatState();
-        const messages = chat.filter(m => !m.is_system);
+        const { selectedLayers } = getExportLayers(scanState);
+        if (selectedLayers.length === 0) {
+            toastr.warning('所选层数范围内没有可导出的消息');
+            return;
+        }
         const dateStr = new Date().toISOString().slice(0, 10);
+        const bodyMd = [];
+        let exportedMsgCount = 0;
 
-        const mdLines = [
-            `# ${name2} - 聊天记录存档`,
-            `> 存档日期：${dateStr} · 共 ${messages.length} 条记录`,
-            ''
-        ];
-
-        messages.forEach(m => {
-            const isUser = Boolean(m.is_user);
-            const sender = m.name || (isUser ? name1 : name2);
-            const { cleanText } = parseMessage(m.mes, true, scanState);
-            const stripped = cleanText.replace(/__PCE_WIDGET_\d+__/g, '').trim();
-            if (stripped) {
-                mdLines.push(`### **${sender}**\n\n${stripped}\n\n---\n`);
-            }
+        selectedLayers.forEach(layer => {
+            layer.messages.forEach(m => {
+                const isUser = Boolean(m.is_user);
+                const sender = m.name || (isUser ? name1 : name2);
+                const { cleanText } = parseMessage(m.mes, true, scanState);
+                const stripped = cleanText.replace(/__PCE_WIDGET_\d+__/g, '').trim();
+                if (stripped) {
+                    exportedMsgCount += 1;
+                    bodyMd.push(`### **${sender}**\n\n${stripped}\n\n---\n`);
+                }
+            });
         });
 
+        if (bodyMd.length === 0) {
+            toastr.warning('过滤后没有可导出的内容');
+            return;
+        }
+
+        const rangeText = buildRangeLabel(selectedLayers);
+        const mdLines = [
+            `# ${name2} - 聊天记录存档`,
+            `> 存档日期：${dateStr} · ${rangeText} · 共 ${exportedMsgCount} 条记录`,
+            '',
+            ...bodyMd
+        ];
+
         downloadFile(`${name2}_${dateStr}.md`, mdLines.join('\n'), 'text/markdown;charset=utf-8');
+    }
+
+    function syncLayerInputsUI(layerInfo) {
+        const range = syncExportRangeWithChat(layerInfo);
+        const { hasOpening, minLayer, maxLayer } = layerInfo;
+        const summaryText = maxLayer > 0
+            ? `共 ${maxLayer} 层${hasOpening ? '（0 = 开场白）' : ''}`
+            : (hasOpening ? '仅含开场白 (0)' : '暂无记录');
+
+        ['pce_panel', 'pce_popup'].forEach(prefix => {
+            const $from = $(`#${prefix}_from_layer`);
+            const $to = $(`#${prefix}_to_layer`);
+            const $sum = $(`#${prefix}_layer_summary`);
+            if ($from.length) {
+                $from.attr('min', minLayer).attr('max', maxLayer).val(range.fromLayer);
+            }
+            if ($to.length) {
+                $to.attr('min', minLayer).attr('max', maxLayer).val(range.toLayer);
+            }
+            if ($sum.length) {
+                $sum.text(summaryText);
+            }
+        });
     }
 
     function renderUnifiedRulesList(containerSelector) {
         const container = $(containerSelector);
         if (!container.length) return;
-        const { tags, displayScripts, ignoredScripts, presetCfg } = scanChatState();
+        const { tags, displayScripts, ignoredScripts, presetCfg, layerInfo } = scanChatState();
         const { name: activePresetName } = getActivePresetInfo();
         saveSettings();
+        syncLayerInputsUI(layerInfo);
 
         const standaloneTags = tags.filter(t => !t.matchedRegex);
-        const userOnlyTags = standaloneTags.filter(t => t.isUserOnly);
-        const otherTags = standaloneTags.filter(t => !t.isUserOnly);
+        const userOnlyTags = standaloneTags.filter(t => t.isUserOnly && t.type !== 'raw_html');
+        const otherTags = standaloneTags.filter(t => !t.isUserOnly || t.type === 'raw_html');
 
         const presetScripts = displayScripts.filter(s => s.scope === '预设');
         const charAndGlobalScripts = displayScripts.filter(s => s.scope !== '预设');
@@ -915,16 +1159,27 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
             const indentStyle = depth > 0 ? `padding-left:${depth * 14}px;` : '';
             const prefixMark = depth > 0 ? '<span style="opacity:0.55;margin-right:3px;">↳</span>' : '';
 
+            const optionsHtml = t.type === 'raw_html'
+                ? `
+                    <option value="apply" ${curAction === 'apply' ? 'selected' : ''}>应用美化渲染</option>
+                    <option value="collapse" ${curAction === 'collapse' ? 'selected' : ''}>折叠原文内容</option>
+                    <option value="strip" ${curAction === 'strip' ? 'selected' : ''}>彻底删除整块</option>
+                    <option value="keep" ${curAction === 'keep' ? 'selected' : ''}>保持原样（代码块）</option>
+                  `
+                : `
+                    <option value="unwrap" ${curAction === 'unwrap' ? 'selected' : ''}>1. 仅去标签保留正文</option>
+                    <option value="collapse" ${curAction === 'collapse' ? 'selected' : ''}>2. 折叠保留内容</option>
+                    <option value="strip" ${curAction === 'strip' ? 'selected' : ''}>3. 彻底删除整块</option>
+                    <option value="keep" ${curAction === 'keep' ? 'selected' : ''}>4. 保持原样</option>
+                  `;
+
             return `
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:5px 0;${indentStyle}border-bottom:1px dashed var(--SmartThemeBorderColor);">
                 <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;" title="${escapeHtml(t.display)}">
                     ${prefixMark}<code>${escapeHtml(t.display)}</code> <span style="opacity:0.65;font-size:12px;">(${t.count}次)</span>${childHint}
                 </div>
                 <select class="text_pole pce-tag-action-sel" data-key="${escapeHtml(t.key)}" data-user-only="${t.isUserOnly ? '1' : '0'}" style="width:auto;min-width:142px;padding:3px 6px;font-size:13px;margin:0;flex-shrink:0;">
-                    <option value="unwrap" ${curAction === 'unwrap' ? 'selected' : ''}>1. 仅去标签保留正文</option>
-                    <option value="collapse" ${curAction === 'collapse' ? 'selected' : ''}>2. 折叠保留内容</option>
-                    <option value="strip" ${curAction === 'strip' ? 'selected' : ''}>3. 彻底删除整块</option>
-                    <option value="keep" ${curAction === 'keep' ? 'selected' : ''}>4. 保持原样</option>
+                    ${optionsHtml}
                 </select>
             </div>`;
         };
@@ -1192,29 +1447,82 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
     }
 
     function buildFilterControlsHtml(prefix) {
+        const includeUser = settings.exportIncludeUser !== false;
         return `
-        <div style="margin-bottom:10px;">
-            <div style="font-weight:bold;margin-bottom:4px;">1. HTML 美化组件处理方式</div>
-            <select id="${prefix}_widget_mode" class="text_pole">
-                <option value="render" ${settings.htmlWidgetMode === 'render' ? 'selected' : ''}>1. 保留并渲染美化（导出后可正常显示卡片样式）</option>
-                <option value="strip" ${settings.htmlWidgetMode === 'strip' ? 'selected' : ''}>2. 直接筛选掉（纯享小说文字版）</option>
-            </select>
+        <div style="margin-bottom:12px;padding:8px 10px;border:1px solid var(--SmartThemeBorderColor);border-radius:6px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                <span style="font-weight:bold;">导出范围与内容</span>
+                <span id="${prefix}_layer_summary" style="font-size:12px;opacity:0.7;"></span>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;font-size:13px;">
+                <span>第</span>
+                <input type="number" id="${prefix}_from_layer" class="text_pole" style="width:68px;padding:3px 6px;margin:0;text-align:center;" min="0" value="0">
+                <span>层 至 第</span>
+                <input type="number" id="${prefix}_to_layer" class="text_pole" style="width:68px;padding:3px 6px;margin:0;text-align:center;" min="0" value="0">
+                <span>层</span>
+            </div>
+            <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px;">
+                <input type="checkbox" id="${prefix}_include_user" ${includeUser ? 'checked' : ''}>
+                <span>导出用户消息（User）</span>
+            </label>
         </div>
         <div style="margin-bottom:12px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-                <span style="font-weight:bold;">2. 会话内容过滤与美化规则（按来源分组）</span>
-                <button id="${prefix}_scan_rules" class="menu_button" style="padding:2px 8px;font-size:12px;white-space:nowrap;flex-shrink:0;">扫描 / 刷新</button>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;">
+                <span style="font-weight:bold;">会话内容过滤与美化规则</span>
+                <div style="display:flex;gap:6px;flex-shrink:0;">
+                    <button id="${prefix}_toggle_novel" class="menu_button" style="padding:2px 8px;font-size:12px;white-space:nowrap;" title="一键将所有美化组件设为彻底删除或恢复渲染">纯享文字</button>
+                    <button id="${prefix}_scan_rules" class="menu_button" style="padding:2px 8px;font-size:12px;white-space:nowrap;">扫描 / 刷新</button>
+                </div>
             </div>
             <div id="${prefix}_rules_list" style="display:flex;flex-direction:column;gap:8px;"></div>
         </div>`;
     }
 
     function bindFilterControlEvents(prefix) {
-        $(`#${prefix}_widget_mode`).on('change', function () {
-            settings.htmlWidgetMode = $(this).val();
+        const updateLayerInput = () => {
+            const { layerInfo } = scanChatState();
+            const { minLayer, maxLayer } = layerInfo;
+            let fromVal = parseInt($(`#${prefix}_from_layer`).val(), 10);
+            let toVal = parseInt($(`#${prefix}_to_layer`).val(), 10);
+            if (Number.isNaN(fromVal)) fromVal = minLayer;
+            if (Number.isNaN(toVal)) toVal = maxLayer;
+            fromVal = Math.max(minLayer, Math.min(maxLayer, fromVal));
+            toVal = Math.max(minLayer, Math.min(maxLayer, toVal));
+            if (fromVal > toVal) {
+                toVal = fromVal;
+            }
+            exportRangeState.chatKey = getChatKey();
+            exportRangeState.fromLayer = fromVal;
+            exportRangeState.toLayer = toVal;
+            syncLayerInputsUI(layerInfo);
+        };
+
+        $(`#${prefix}_from_layer, #${prefix}_to_layer`).on('change', updateLayerInput);
+
+        $(`#${prefix}_include_user`).on('change', function () {
+            settings.exportIncludeUser = $(this).is(':checked');
             saveSettings();
             const other = prefix === 'pce_panel' ? 'pce_popup' : 'pce_panel';
-            $(`#${other}_widget_mode`).val(settings.htmlWidgetMode);
+            $(`#${other}_include_user`).prop('checked', settings.exportIncludeUser);
+        });
+
+        $(`#${prefix}_toggle_novel`).on('click', () => {
+            const { tags, displayScripts, presetCfg } = scanChatState();
+            const beautifyScripts = displayScripts.filter(s => s.isBeautify);
+            const rawHtmlItem = tags.find(t => t.type === 'raw_html');
+
+            const allStripped = beautifyScripts.every(s => getRuleAction(s, presetCfg) === 'strip')
+                && (!rawHtmlItem || getTagAction(rawHtmlItem, presetCfg) === 'strip');
+            const targetAction = allStripped ? 'apply' : 'strip';
+
+            beautifyScripts.forEach(s => setRuleAction(s, targetAction, presetCfg));
+            if (rawHtmlItem) {
+                setTagAction(rawHtmlItem.key, rawHtmlItem.isUserOnly, targetAction, presetCfg);
+            }
+            saveSettings();
+            renderUnifiedRulesList('#pce_panel_rules_list');
+            renderUnifiedRulesList('#pce_popup_rules_list');
+            toastr.info(targetAction === 'strip' ? '已将所有美化组件设为彻底删除（纯享文字）' : '已恢复所有美化组件渲染');
         });
 
         $(`#${prefix}_scan_rules`).on('click', () => {
