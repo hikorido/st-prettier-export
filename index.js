@@ -697,6 +697,291 @@ jQuery(async () => {
         };
     }
 
+    const HTML_THEME_PRESETS = [
+        {
+            id: 'tavern',
+            label: '匹配当前酒馆配色',
+            shortLabel: '酒馆配色'
+        },
+        {
+            id: 'light',
+            label: '浅色（经典白）',
+            shortLabel: '浅色',
+            vars: {
+                bg: '#ffffff',
+                text: '#1a1a1a',
+                muted: '#666666',
+                border: '#e0e0e0',
+                userBg: '#f6f6f6',
+                accent: '#1a1a1a',
+                em: 'inherit',
+                drawerBg: 'rgba(255,255,255,0.97)'
+            }
+        },
+        {
+            id: 'dark',
+            label: '深色（经典黑）',
+            shortLabel: '深色',
+            vars: {
+                bg: '#141414',
+                text: '#e2e2e2',
+                muted: '#888888',
+                border: '#2e2e2e',
+                userBg: '#1e1e1e',
+                accent: '#e2e2e2',
+                em: 'inherit',
+                drawerBg: 'rgba(20,20,20,0.97)'
+            }
+        },
+        {
+            id: 'sepia',
+            label: '羊皮纸（暖调护眼）',
+            shortLabel: '羊皮纸',
+            vars: {
+                bg: '#f7f1e3',
+                text: '#3c2f24',
+                muted: '#7d6c5a',
+                border: '#e2d6be',
+                userBg: '#efe6d2',
+                accent: '#9c6644',
+                em: '#6b4c35',
+                drawerBg: 'rgba(247,241,227,0.97)'
+            }
+        },
+        {
+            id: 'matcha',
+            label: '青瓷绿（清新护眼）',
+            shortLabel: '青瓷绿',
+            vars: {
+                bg: '#edf3ee',
+                text: '#233329',
+                muted: '#617869',
+                border: '#cfdcd2',
+                userBg: '#e2ece4',
+                accent: '#417556',
+                em: '#365f47',
+                drawerBg: 'rgba(237,243,238,0.97)'
+            }
+        },
+        {
+            id: 'sakura',
+            label: '绯樱（柔和粉调）',
+            shortLabel: '绯樱',
+            vars: {
+                bg: '#fbf3f5',
+                text: '#3b282e',
+                muted: '#876b74',
+                border: '#ebd8de',
+                userBg: '#f4e7eb',
+                accent: '#b85c75',
+                em: '#8f475b',
+                drawerBg: 'rgba(251,243,245,0.97)'
+            }
+        },
+        {
+            id: 'slate',
+            label: '静谧夜蓝（深蓝夜读）',
+            shortLabel: '夜蓝',
+            vars: {
+                bg: '#161b26',
+                text: '#d6deeb',
+                muted: '#7f8ea3',
+                border: '#293244',
+                userBg: '#1d2433',
+                accent: '#7aa2f7',
+                em: '#a9b8d9',
+                drawerBg: 'rgba(22,27,38,0.97)'
+            }
+        },
+        {
+            id: 'forest',
+            label: '墨林（深绿夜读）',
+            shortLabel: '墨林',
+            vars: {
+                bg: '#131c18',
+                text: '#d5e3db',
+                muted: '#7b9386',
+                border: '#26372f',
+                userBg: '#192520',
+                accent: '#6bbf92',
+                em: '#96c9ad',
+                drawerBg: 'rgba(19,28,24,0.97)'
+            }
+        }
+    ];
+
+    function normalizeHtmlThemeId(themeId) {
+        return HTML_THEME_PRESETS.some(item => item.id === themeId) ? themeId : 'light';
+    }
+
+    function parseRgbString(str) {
+        const m = String(str || '').match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+        if (!m) return null;
+        return {
+            r: Math.max(0, Math.min(255, Math.round(Number(m[1])))),
+            g: Math.max(0, Math.min(255, Math.round(Number(m[2])))),
+            b: Math.max(0, Math.min(255, Math.round(Number(m[3])))),
+            a: m[4] === undefined ? 1 : Math.max(0, Math.min(1, Number(m[4])))
+        };
+    }
+
+    function resolveCssColorToRgba(expr) {
+        if (!expr || !document.body) return null;
+        const probe = document.createElement('span');
+        probe.style.display = 'none';
+        probe.style.backgroundColor = expr;
+        document.body.appendChild(probe);
+        const computed = getComputedStyle(probe).backgroundColor;
+        document.body.removeChild(probe);
+        return parseRgbString(computed);
+    }
+
+    function blendRgbaOverRgb(fg, bg) {
+        if (!fg) return bg;
+        const a = Math.max(0, Math.min(1, fg.a ?? 1));
+        return {
+            r: Math.round(fg.r * a + bg.r * (1 - a)),
+            g: Math.round(fg.g * a + bg.g * (1 - a)),
+            b: Math.round(fg.b * a + bg.b * (1 - a)),
+            a: 1
+        };
+    }
+
+    function mixRgb(c1, c2, weight1) {
+        const w1 = Math.max(0, Math.min(1, weight1));
+        const w2 = 1 - w1;
+        return {
+            r: Math.round(c1.r * w1 + c2.r * w2),
+            g: Math.round(c1.g * w1 + c2.g * w2),
+            b: Math.round(c1.b * w1 + c2.b * w2),
+            a: 1
+        };
+    }
+
+    function rgbColorDistance(c1, c2) {
+        return Math.hypot(c1.r - c2.r, c1.g - c2.g, c1.b - c2.b);
+    }
+
+    function getRelativeLuminance(rgb) {
+        const toLinear = c => {
+            const s = c / 255;
+            return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+        };
+        return 0.2126 * toLinear(rgb.r) + 0.7152 * toLinear(rgb.g) + 0.0722 * toLinear(rgb.b);
+    }
+
+    function getContrastRatio(c1, c2) {
+        const l1 = getRelativeLuminance(c1);
+        const l2 = getRelativeLuminance(c2);
+        return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    }
+
+    function rgbToHex(rgb) {
+        return '#' + [rgb.r, rgb.g, rgb.b].map(v => v.toString(16).padStart(2, '0')).join('');
+    }
+
+    function detectTavernThemeColors() {
+        const bodyTextEl = document.querySelector('#chat .mes_text') || document.querySelector('#chat') || document.body;
+        const rawText = resolveCssColorToRgba('var(--SmartThemeBodyColor)')
+            || (bodyTextEl ? parseRgbString(getComputedStyle(bodyTextEl).color) : null)
+            || { r: 220, g: 220, b: 220, a: 1 };
+
+        const isDark = getRelativeLuminance(rawText) > 0.45;
+        let baseCanvas = isDark ? { r: 20, g: 20, b: 24, a: 1 } : { r: 255, g: 255, b: 255, a: 1 };
+
+        for (const el of [document.body, document.querySelector('#bg1'), document.querySelector('#bg_custom')]) {
+            if (!el) continue;
+            const bg = parseRgbString(getComputedStyle(el).backgroundColor);
+            if (bg && bg.a > 0.05) {
+                baseCanvas = blendRgbaOverRgb(bg, baseCanvas);
+                break;
+            }
+        }
+
+        const chatSurfaceRaw = resolveCssColorToRgba('var(--SmartThemeChatTintColor)');
+        const blurSurfaceRaw = resolveCssColorToRgba('var(--SmartThemeBlurTintColor)');
+        const chatEl = document.querySelector('#chat') || document.querySelector('#sheld');
+        const chatElBg = chatEl ? parseRgbString(getComputedStyle(chatEl).backgroundColor) : null;
+
+        let bgRgb = baseCanvas;
+        const surfaceCandidate = (chatSurfaceRaw && chatSurfaceRaw.a > 0.01)
+            ? chatSurfaceRaw
+            : ((blurSurfaceRaw && blurSurfaceRaw.a > 0.01) ? blurSurfaceRaw : chatElBg);
+        if (surfaceCandidate && surfaceCandidate.a > 0.01) {
+            bgRgb = blendRgbaOverRgb(surfaceCandidate, bgRgb);
+        }
+
+        const botMesRaw = resolveCssColorToRgba('var(--SmartThemeBotMesBlurTintColor)');
+        const botMesEl = document.querySelector('#chat .mes[is_user="false"]');
+        const botMesCandidate = (botMesRaw && botMesRaw.a > 0.01)
+            ? botMesRaw
+            : (botMesEl ? parseRgbString(getComputedStyle(botMesEl).backgroundColor) : null);
+        if (botMesCandidate && botMesCandidate.a > 0.01) {
+            bgRgb = blendRgbaOverRgb(botMesCandidate, bgRgb);
+        }
+
+        const textRgb = blendRgbaOverRgb(rawText, bgRgb);
+
+        const userMesRaw = resolveCssColorToRgba('var(--SmartThemeUserMesBlurTintColor)');
+        const userMesEl = document.querySelector('#chat .mes[is_user="true"]');
+        const userMesCandidate = (userMesRaw && userMesRaw.a > 0.01)
+            ? userMesRaw
+            : (userMesEl ? parseRgbString(getComputedStyle(userMesEl).backgroundColor) : null);
+        let userBgRgb = (userMesCandidate && userMesCandidate.a > 0.01)
+            ? blendRgbaOverRgb(userMesCandidate, bgRgb)
+            : mixRgb(textRgb, bgRgb, 0.06);
+        if (rgbColorDistance(userBgRgb, bgRgb) < 12) {
+            userBgRgb = mixRgb(textRgb, bgRgb, 0.07);
+        }
+
+        const quoteRaw = resolveCssColorToRgba('var(--SmartThemeQuoteColor)') || resolveCssColorToRgba('var(--SmartThemeUnderlineColor)');
+        let accentRgb = textRgb;
+        if (quoteRaw && quoteRaw.a > 0.05) {
+            const candidate = blendRgbaOverRgb(quoteRaw, bgRgb);
+            if (getContrastRatio(candidate, bgRgb) >= 2.0) {
+                accentRgb = candidate;
+            }
+        }
+
+        const emRaw = resolveCssColorToRgba('var(--SmartThemeEmColor)')
+            || (document.querySelector('#chat .mes_text em') ? parseRgbString(getComputedStyle(document.querySelector('#chat .mes_text em')).color) : null);
+        let emCss = 'inherit';
+        if (emRaw && emRaw.a > 0.05) {
+            const candidate = blendRgbaOverRgb(emRaw, bgRgb);
+            if (getContrastRatio(candidate, bgRgb) >= 2.5) {
+                emCss = rgbToHex(candidate);
+            }
+        }
+
+        const borderRaw = resolveCssColorToRgba('var(--SmartThemeBorderColor)');
+        let borderRgb = (borderRaw && borderRaw.a > 0.05)
+            ? blendRgbaOverRgb(borderRaw, bgRgb)
+            : mixRgb(textRgb, bgRgb, 0.18);
+        if (rgbColorDistance(borderRgb, bgRgb) < 10) {
+            borderRgb = mixRgb(textRgb, bgRgb, 0.18);
+        }
+
+        const mutedRgb = mixRgb(textRgb, bgRgb, 0.58);
+
+        return {
+            isDark,
+            vars: {
+                bg: rgbToHex(bgRgb),
+                text: rgbToHex(textRgb),
+                muted: rgbToHex(mutedRgb),
+                border: rgbToHex(borderRgb),
+                userBg: rgbToHex(userBgRgb),
+                accent: rgbToHex(accentRgb),
+                em: emCss,
+                drawerBg: `rgba(${bgRgb.r},${bgRgb.g},${bgRgb.b},0.97)`
+            }
+        };
+    }
+
+    function buildHtmlThemeCssRule(selector, vars) {
+        return `${selector} { --bg: ${vars.bg}; --text: ${vars.text}; --muted: ${vars.muted}; --border: ${vars.border}; --user-bg: ${vars.userBg}; --accent: ${vars.accent}; --em: ${vars.em}; --drawer-bg: ${vars.drawerBg}; }`;
+    }
+
     function getActivePresetInfo(ctx = SillyTavern.getContext()) {
         const name = ctx.chatCompletionSettings?.preset_settings_openai || '';
         const presetsObj = ctx.chatCompletionSettings?.presets || {};
@@ -1702,13 +1987,28 @@ jQuery(async () => {
             ? settings.htmlLayerDividerMode
             : (settings.htmlShowLayerDivider === false ? 'none' : 'layer');
         const showAvatar = settings.htmlShowAvatar === true;
-        const isDefaultDark = settings.htmlDefaultTheme === 'dark';
+        const defaultTheme = normalizeHtmlThemeId(settings.htmlDefaultTheme);
+        const tavernThemeSnapshot = detectTavernThemeColors();
+        const resolvedThemes = HTML_THEME_PRESETS.map(preset => ({
+            id: preset.id,
+            shortLabel: preset.shortLabel,
+            vars: preset.id === 'tavern' ? tavernThemeSnapshot.vars : preset.vars
+        }));
+        const defaultThemeObj = resolvedThemes.find(t => t.id === defaultTheme) || resolvedThemes.find(t => t.id === 'light');
+        const themeCssRules = [
+            buildHtmlThemeCssRule(':root', defaultThemeObj.vars),
+            ...resolvedThemes.map(t => buildHtmlThemeCssRule(`body[data-theme="${t.id}"]`, t.vars))
+        ].join('\n');
+        const themeOptionsHtml = resolvedThemes.map(t =>
+            `<option value="${escapeAttr(t.id)}"${t.id === defaultTheme ? ' selected' : ''}>${escapeHtml(t.shortLabel)}</option>`
+        ).join('');
         const { bodyFontFamily, importedCss } = await buildHtmlFontConfigAsync();
         const safeImportedCss = importedCss ? importedCss.replace(/<\/style>/gi, '') : '';
         const avatarCache = new Map();
 
         for (const layer of selectedLayers) {
             const msgHtmlList = [];
+            const previewSnippets = [];
             for (const m of layer.messages) {
                 const isUser = Boolean(m.is_user);
                 const sender = escapeHtml(m.name || (isUser ? name1 : name2));
@@ -1721,6 +2021,16 @@ jQuery(async () => {
                 const contentHtml = formatContentWithWidgets(cleanText, widgets);
                 if (!detailsHtml && !contentHtml) continue;
                 exportedMsgCount += 1;
+
+                const plainSnippet = cleanText
+                    .replace(/__PCE_WIDGET_\d+__/g, '[美化卡]')
+                    .replace(/\*\*([\s\S]+?)\*\*/g, '$1')
+                    .replace(/\*([^\*\n]+?)\*/g, '$1')
+                    .replace(/\s+/g, ' ')
+                    .trim();
+                if (plainSnippet) {
+                    previewSnippets.push(plainSnippet);
+                }
 
                 let avatarHtml = '';
                 if (showAvatar) {
@@ -1751,10 +2061,15 @@ jQuery(async () => {
                 } else if (dividerMode === 'line') {
                     dividerHtml = '<div class="turn-divider turn-divider-plain"></div>';
                 }
+                const joinedPreview = previewSnippets.join(' ').trim();
+                const turnPreview = joinedPreview
+                    ? (joinedPreview.length > 90 ? joinedPreview.slice(0, 90) + '…' : joinedPreview)
+                    : '[折叠 / 美化内容]';
                 renderedTurns.push({
                     layerNum: layer.layerNum,
                     isOpening: layer.isOpening,
                     label: turnLabel,
+                    preview: turnPreview,
                     html: `<section class="turn" id="layer-${layer.layerNum}" data-layer="${layer.layerNum}" data-label="${escapeAttr(turnLabel)}">${dividerHtml}${msgsHtml}</section>`
                 });
             }
@@ -1798,6 +2113,9 @@ jQuery(async () => {
             const tocLinksHtml = tocItems.map(item =>
                 `<a class="toc-item" href="#${item.id}" data-start="${item.start}" data-end="${item.end}">${escapeHtml(item.label)}</a>`
             ).join('');
+            const railDotsHtml = renderedTurns.map((t, idx) =>
+                `<a class="toc-dot" href="#layer-${t.layerNum}" data-layer="${t.layerNum}" data-title="${escapeAttr(t.label)}" data-preview="${escapeAttr(t.preview)}" data-meta="${idx + 1} / ${renderedTurns.length}" aria-label="${escapeAttr(t.label)}"></a>`
+            ).join('');
 
             tocStyleCss = `
 .toc-toggle { position: fixed; top: 14px; left: 16px; z-index: 120; background: var(--bg); color: var(--text); border: 1px solid var(--border); width: 32px; height: 28px; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 4px; padding: 0; cursor: pointer; }
@@ -1813,7 +2131,23 @@ body.toc-open .toc-drawer { transform: translateX(0); }
 .toc-list { overflow-y: auto; padding: 8px 0; flex: 1; }
 .toc-item { display: block; padding: 8px 16px; color: var(--text); text-decoration: none; font-size: 13px; border-left: 2px solid transparent; border-bottom: 1px solid transparent; }
 .toc-item:hover { background: var(--user-bg); }
-.toc-item.active { background: var(--user-bg); border-left-color: var(--text); font-weight: 600; }`;
+.toc-item.active { background: var(--user-bg); border-left-color: var(--accent, var(--text)); font-weight: 600; }
+.toc-rail { display: none; }
+.toc-rail-popover { display: none; }
+@media (min-width: 900px) {
+    .toc-toggle { display: none; }
+    .toc-rail { display: flex; flex-direction: column; align-items: center; gap: 6px; position: fixed; top: 50%; left: 18px; transform: translateY(-50%); max-height: calc(100vh - 100px); overflow-y: auto; padding: 8px 6px; z-index: 105; scrollbar-width: none; }
+    .toc-rail::-webkit-scrollbar { display: none; }
+    .toc-dot { position: relative; display: block; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); opacity: 0.42; flex-shrink: 0; transition: transform 0.15s ease, opacity 0.15s ease, background 0.15s ease; cursor: pointer; text-decoration: none; }
+    .toc-dot::after { content: ""; position: absolute; inset: -4px -8px; }
+    .toc-dot:hover { opacity: 0.88; transform: scale(1.35); background: var(--text); }
+    .toc-dot.active { opacity: 1; transform: scale(1.4); background: var(--accent, var(--text)); }
+    .toc-rail-popover { display: block; position: fixed; left: 46px; top: 0; width: 250px; max-width: calc(100vw - 70px); background: var(--drawer-bg); color: var(--text); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 8px 28px rgba(0,0,0,0.16); padding: 10px 12px; z-index: 140; pointer-events: none; opacity: 0; transform: translateX(-4px); transition: opacity 0.14s ease, transform 0.14s ease; font-family: sans-serif; }
+    .toc-rail-popover.visible { opacity: 1; transform: translateX(0); }
+    .toc-rail-pop-title { font-size: 13px; font-weight: 600; color: var(--text); margin-bottom: 4px; }
+    .toc-rail-pop-preview { font-size: 12px; line-height: 1.45; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
+    .toc-rail-pop-meta { font-size: 11px; color: var(--muted); opacity: 0.8; margin-top: 6px; }
+}`;
 
             tocDrawerHtml = `
 <button class="toc-toggle" aria-label="打开目录" onclick="document.body.classList.toggle('toc-open'); if(document.body.classList.contains('toc-open')) { const a = document.querySelector('.toc-item.active'); if (a) a.scrollIntoView({ block: 'nearest' }); }"><span></span><span></span><span></span></button>
@@ -1827,10 +2161,22 @@ body.toc-open .toc-drawer { transform: translateX(0); }
         <button class="toc-close" aria-label="关闭目录" onclick="document.body.classList.remove('toc-open')">&times;</button>
     </div>
     <nav class="toc-list">${tocLinksHtml}</nav>
-</aside>`;
+</aside>
+<nav class="toc-rail" aria-label="常驻层数导航">${railDotsHtml}</nav>
+<div id="toc-rail-popover" class="toc-rail-popover" aria-hidden="true">
+    <div class="toc-rail-pop-title"></div>
+    <div class="toc-rail-pop-preview"></div>
+    <div class="toc-rail-pop-meta"></div>
+</div>`;
 
             tocScriptHtml = `
 const tocItems = Array.from(document.querySelectorAll('.toc-item'));
+const tocDots = Array.from(document.querySelectorAll('.toc-dot'));
+const tocRailEl = document.querySelector('.toc-rail');
+const tocPopoverEl = document.getElementById('toc-rail-popover');
+const tocPopTitleEl = tocPopoverEl ? tocPopoverEl.querySelector('.toc-rail-pop-title') : null;
+const tocPopPreviewEl = tocPopoverEl ? tocPopoverEl.querySelector('.toc-rail-pop-preview') : null;
+const tocPopMetaEl = tocPopoverEl ? tocPopoverEl.querySelector('.toc-rail-pop-meta') : null;
 const turnEls = Array.from(document.querySelectorAll('.turn[data-layer]'));
 const tocCurrentEl = document.getElementById('toc-current-layer');
 let tocTicking = false;
@@ -1856,6 +2202,18 @@ function updateActiveLayer() {
         const end = parseInt(item.dataset.end || '0', 10);
         item.classList.toggle('active', layerNum >= start && layerNum <= end);
     });
+    tocDots.forEach(dot => {
+        const dotLayer = parseInt(dot.dataset.layer || '0', 10);
+        const isActive = dotLayer === layerNum;
+        dot.classList.toggle('active', isActive);
+        if (isActive && tocRailEl) {
+            const railRect = tocRailEl.getBoundingClientRect();
+            const dotRect = dot.getBoundingClientRect();
+            if (dotRect.top < railRect.top + 8 || dotRect.bottom > railRect.bottom - 8) {
+                dot.scrollIntoView({ block: 'nearest' });
+            }
+        }
+    });
 }
 window.addEventListener('scroll', () => {
     if (!tocTicking) {
@@ -1864,7 +2222,7 @@ window.addEventListener('scroll', () => {
     }
 }, { passive: true });
 updateActiveLayer();
-tocItems.forEach(link => {
+[...tocItems, ...tocDots].forEach(link => {
     link.addEventListener('click', (e) => {
         const targetId = link.getAttribute('href').slice(1);
         const el = document.getElementById(targetId);
@@ -1875,6 +2233,24 @@ tocItems.forEach(link => {
         document.body.classList.remove('toc-open');
     });
 });
+if (tocRailEl && tocPopoverEl) {
+    tocDots.forEach(dot => {
+        dot.addEventListener('mouseenter', () => {
+            if (tocPopTitleEl) tocPopTitleEl.textContent = dot.dataset.title || '';
+            if (tocPopPreviewEl) tocPopPreviewEl.textContent = dot.dataset.preview || '';
+            if (tocPopMetaEl) tocPopMetaEl.textContent = dot.dataset.meta || '';
+            tocPopoverEl.classList.add('visible');
+            const dotRect = dot.getBoundingClientRect();
+            const popHeight = tocPopoverEl.offsetHeight || 96;
+            const rawTop = dotRect.top + dotRect.height / 2 - popHeight / 2;
+            const clampedTop = Math.max(12, Math.min(window.innerHeight - popHeight - 12, rawTop));
+            tocPopoverEl.style.top = clampedTop + 'px';
+        });
+    });
+    tocRailEl.addEventListener('mouseleave', () => {
+        tocPopoverEl.classList.remove('visible');
+    });
+}
 document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') document.body.classList.remove('toc-open');
 });`;
@@ -1890,13 +2266,12 @@ document.addEventListener('keydown', (e) => {
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>${escapeHtml(name2)} - 聊天存档</title>
 <style>
-${safeImportedCss ? safeImportedCss + '\n' : ''}:root { --bg: #ffffff; --text: #1a1a1a; --muted: #666666; --border: #e0e0e0; --user-bg: #f6f6f6; --drawer-bg: rgba(255,255,255,0.97); }
-body.dark { --bg: #141414; --text: #e2e2e2; --muted: #888888; --border: #2e2e2e; --user-bg: #1e1e1e; --drawer-bg: rgba(20,20,20,0.97); }
+${safeImportedCss ? safeImportedCss + '\n' : ''}${themeCssRules}
 body { margin: 0; background: var(--bg); color: var(--text); font-family: ${bodyFontFamily}; line-height: 1.85; font-size: 17px; transition: background 0.2s, color 0.2s; }${tocStyleCss}
 .toolbar { position: fixed; top: 14px; right: 16px; display: flex; gap: 8px; z-index: 100; }
-.toolbar button { background: var(--bg); color: var(--text); border: 1px solid var(--border); padding: 4px 10px; font-size: 12px; cursor: pointer; font-family: sans-serif; }
+.toolbar button, .toolbar select { background: var(--bg); color: var(--text); border: 1px solid var(--border); padding: 4px 10px; font-size: 12px; cursor: pointer; font-family: sans-serif; }
 .container { max-width: 680px; margin: 0 auto; padding: 56px 20px 80px; }
-header { border-bottom: 1px solid var(--text); padding-bottom: 16px; margin-bottom: 40px; }
+header { border-bottom: 1px solid var(--accent, var(--text)); padding-bottom: 16px; margin-bottom: 40px; }
 header h1 { margin: 0 0 6px; font-size: 24px; font-weight: normal; }
 .meta { font-size: 12px; color: var(--muted); font-family: sans-serif; }
 .turn { scroll-margin-top: 56px; }
@@ -1909,9 +2284,10 @@ header h1 { margin: 0 0 6px; font-size: 24px; font-weight: normal; }
 .msg:last-child { margin-bottom: 0; }
 .role { display: flex; align-items: center; gap: 8px; font-size: 12px; letter-spacing: 0.08em; color: var(--muted); margin-bottom: 8px; font-family: sans-serif; font-weight: 600; }
 .role-avatar { width: 26px; height: 26px; border-radius: 50%; object-fit: cover; border: 1px solid var(--border); flex-shrink: 0; }
-.msg.user { background: var(--user-bg); padding: 16px 20px; border-left: 2px solid var(--text); }
+.msg.user { background: var(--user-bg); padding: 16px 20px; border-left: 2px solid var(--accent, var(--text)); }
 .content p { margin: 0 0 1em; }
 .content p:last-child { margin-bottom: 0; }
+.content em { color: var(--em, inherit); }
 .widget-box { margin: 10px 0; width: 100%; }
 .pce-widget-frame { width: 100%; height: 42px; border: none; display: block; background: transparent; }
 details { margin: 8px 0 12px; font-size: 13px; color: var(--muted); border: 1px solid var(--border); padding: 6px 10px; font-family: sans-serif; }
@@ -1925,11 +2301,11 @@ body.hide-widgets .widget-box { display: none; }
 }
 </style>
 </head>
-<body${isDefaultDark ? ' class="dark"' : ''}>${tocDrawerHtml}
+<body data-theme="${escapeAttr(defaultTheme)}">${tocDrawerHtml}
 <div class="toolbar">
     <button onclick="document.body.classList.toggle('hide-widgets')">显隐美化卡</button>
     ${includeUser ? '<button onclick="document.body.classList.toggle(\'hide-user\')">仅看角色</button>' : ''}
-    <button onclick="document.body.classList.toggle('dark')">日/夜</button>
+    <select class="toolbar-select" aria-label="切换配色" onchange="document.body.setAttribute('data-theme', this.value)">${themeOptionsHtml}</select>
 </div>
 <div class="container">
     <header>
@@ -2465,6 +2841,9 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
             .pce-layer-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.85; }
             .pce-footer-range { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size:14px; opacity: 0.85; margin-top: 8px; padding: 4px 2px; }
             .pce-link-btn { background: none; border: none; color: var(--SmartThemeQuoteColor, #4a9eff); cursor: pointer; padding: 0; font-size:14px; text-decoration: underline; }
+            .pce-swatch-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; }
+            .pce-swatch-chip { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; opacity: 0.92; }
+            .pce-swatch-dot { display: inline-block; width: 13px; height: 13px; border-radius: 3px; border: 1px solid rgba(128,128,128,0.45); flex-shrink: 0; }
         </style>`;
         $('head').append(styleHtml);
     }
@@ -2487,6 +2866,46 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
         }).catch(() => {});
     }
 
+    function refreshThemePreviewUI(prefix) {
+        const $box = $(`#${prefix}_theme_preview_box`);
+        if (!$box.length) return;
+        const themeId = normalizeHtmlThemeId(settings.htmlDefaultTheme);
+        const preset = HTML_THEME_PRESETS.find(t => t.id === themeId);
+        let vars;
+        let headerHtml = '';
+
+        if (themeId === 'tavern') {
+            const detected = detectTavernThemeColors();
+            vars = detected.vars;
+            headerHtml = `
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                    <span>已读取当前酒馆配色（<b>${detected.isDark ? '深色系' : '浅色系'}</b>）</span>
+                    <button type="button" id="${prefix}_redetect_theme" class="menu_button" style="padding:2px 6px;font-size:13px;white-space:nowrap;">重新检测</button>
+                </div>`;
+        } else {
+            vars = (preset && preset.vars) || HTML_THEME_PRESETS.find(t => t.id === 'light').vars;
+            headerHtml = `<div style="opacity:0.85;">配色预览：<b>${escapeHtml(preset ? preset.label : '')}</b></div>`;
+        }
+
+        const chips = [
+            { label: '背景', color: vars.bg },
+            { label: '正文', color: vars.text },
+            { label: '强调', color: vars.accent },
+            { label: '用户块', color: vars.userBg }
+        ].map(c =>
+            `<span class="pce-swatch-chip"><span class="pce-swatch-dot" style="background:${escapeAttr(c.color)};"></span>${escapeHtml(c.label)}</span>`
+        ).join('');
+
+        $box.html(`${headerHtml}<div class="pce-swatch-row">${chips}</div>`);
+        if (themeId === 'tavern') {
+            const other = prefix === 'pce_panel' ? 'pce_popup' : 'pce_panel';
+            $(`#${prefix}_redetect_theme`).on('click', () => {
+                refreshThemePreviewUI(prefix);
+                refreshThemePreviewUI(other);
+            });
+        }
+    }
+
     function buildFilterControlsHtml(prefix, options = {}) {
         const isPanel = Boolean(options.isPanel);
         const includeUser = settings.exportIncludeUser !== false;
@@ -2495,7 +2914,10 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
             ? settings.htmlLayerDividerMode
             : (settings.htmlShowLayerDivider === false ? 'none' : 'layer');
         const showAvatar = settings.htmlShowAvatar === true;
-        const defaultTheme = settings.htmlDefaultTheme === 'dark' ? 'dark' : 'light';
+        const defaultTheme = normalizeHtmlThemeId(settings.htmlDefaultTheme);
+        const themeOptionsHtml = HTML_THEME_PRESETS.map(t =>
+            `<option value="${escapeAttr(t.id)}" ${defaultTheme === t.id ? 'selected' : ''}>${escapeHtml(t.label)}</option>`
+        ).join('');
         const fontMode = settings.htmlFontMode === 'custom' ? 'custom' : 'tavern';
         const fallbackFont = settings.htmlFallbackFont ?? DEFAULT_FALLBACK_FONT;
         const customImport = settings.htmlCustomFontImport || '';
@@ -2600,12 +3022,12 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
                     </select>
                 </div>
                 <div class="pce-setting-row">
-                    <span>默认外观模式</span>
-                    <select id="${prefix}_html_default_theme" class="text_pole" style="width:auto;min-width:120px;padding:3px 8px;margin:0;font-size:14px;">
-                        <option value="light" ${defaultTheme === 'light' ? 'selected' : ''}>浅色模式</option>
-                        <option value="dark" ${defaultTheme === 'dark' ? 'selected' : ''}>深色模式</option>
+                    <span>默认配色方案</span>
+                    <select id="${prefix}_html_default_theme" class="text_pole" style="width:auto;min-width:160px;padding:3px 8px;margin:0;font-size:14px;">
+                        ${themeOptionsHtml}
                     </select>
                 </div>
+                <div id="${prefix}_theme_preview_box" class="pce-font-detect-box" style="margin-top:4px;"></div>
                 <div class="pce-setting-row">
                     <span>正文字体模式</span>
                     <select id="${prefix}_html_font_mode" class="text_pole" style="width:auto;min-width:160px;padding:3px 8px;margin:0;font-size:14px;">
@@ -2653,6 +3075,7 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
             $(`#${prefix}_tab_${tab}`).addClass('active');
             if (tab === 'settings') {
                 refreshTavernFontUI(prefix);
+                refreshThemePreviewUI(prefix);
             }
         });
 
@@ -2819,9 +3242,11 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
         });
 
         $(`#${prefix}_html_default_theme`).on('change', function () {
-            settings.htmlDefaultTheme = $(this).val() === 'dark' ? 'dark' : 'light';
+            settings.htmlDefaultTheme = normalizeHtmlThemeId($(this).val());
             saveSettings();
             $(`#${other}_html_default_theme`).val(settings.htmlDefaultTheme);
+            refreshThemePreviewUI(prefix);
+            refreshThemePreviewUI(other);
         });
 
         const applyFontModeUI = (targetPrefix, mode) => {
@@ -2896,6 +3321,7 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
         });
 
         refreshTavernFontUI(prefix);
+        refreshThemePreviewUI(prefix);
         renderUnifiedRulesList(`#${prefix}_rules_list`);
     }
 
@@ -2967,6 +3393,7 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
                 if ($content.is(':visible')) {
                     renderUnifiedRulesList('#pce_panel_rules_list');
                     refreshTavernFontUI('pce_panel');
+                    refreshThemePreviewUI('pce_panel');
                 }
             }, 60);
         });
