@@ -494,7 +494,7 @@ jQuery(async () => {
             const widgetMatch = trimmed.match(/^__PCE_WIDGET_(\d+)__$/);
             if (widgetMatch) {
                 const widgetHtml = widgets[Number(widgetMatch[1])] || '';
-                return `<div class="widget-box"><iframe class="pce-widget-frame" scrolling="no" sandbox="allow-scripts allow-same-origin" srcdoc="${escapeAttr(widgetHtml)}"></iframe></div>`;
+                return `<div class="widget-box"><iframe class="pce-widget-frame" sandbox="allow-scripts allow-same-origin" srcdoc="${escapeAttr(widgetHtml)}"></iframe></div>`;
             }
             let html = escapeHtml(trimmed);
             html = html.replace(/\*\*([\s\S]+?)\*\*/g, '<strong>$1</strong>');
@@ -567,7 +567,7 @@ header h1 { margin: 0 0 6px; font-size: 24px; font-weight: normal; }
 .content p { margin: 0 0 1em; }
 .content p:last-child { margin-bottom: 0; }
 .widget-box { margin: 10px 0; width: 100%; }
-.pce-widget-frame { width: 100%; height: 42px; border: none; display: block; background: transparent; overflow: hidden; }
+.pce-widget-frame { width: 100%; height: 42px; border: none; display: block; background: transparent; }
 details { margin: 8px 0 12px; font-size: 13px; color: var(--muted); border: 1px solid var(--border); padding: 6px 10px; font-family: sans-serif; }
 summary { cursor: pointer; user-select: none; }
 details pre { white-space: pre-wrap; word-break: break-all; margin: 8px 0 0; font-size: 12px; }
