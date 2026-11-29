@@ -1,4 +1,4 @@
-# Pretty Chat Exporter
+# st-prettier-export
 
 一个用于 **SillyTavern（酒馆）** 的聊天记录美化导出插件，支持在导出前智能识别并清洗预设/角色卡/全局正则与会话标签，导出排版精美的**单文件 HTML** 或纯净 **Markdown** 存档。
 
@@ -36,7 +36,7 @@
 - **正则规则**支持：`应用美化渲染` / `按正则剥离/折叠`、`折叠原文内容`、`彻底删除整块`、`仅去标签保留正文`（当关联到具体标签时）以及 `保持原样（跳过）`。
 
 ### 5. 便捷入口与在线更新
-- **双入口操作**：可在酒馆**扩展设置**面板（`Pretty Chat Exporter 导出设置`）中配置并导出，也可开启**魔棒菜单**中的「导出美化存档」快捷弹窗入口。
+- **双入口操作**：可在酒馆**扩展设置**面板（`st-prettier-export 导出设置`）中配置并导出，也可开启**魔棒菜单**中的「导出美化存档」快捷弹窗入口。
 - **版本检测与更新**：设置面板支持检测 Git 远端更新，并在有新版本时一键触发更新。
 
 ## 安装方法
@@ -44,11 +44,11 @@
 1. 打开 SillyTavern 的 **扩展（Extensions）** -> **安装扩展（Install extension）**。
 2. 填入仓库地址并安装：
    ```
-   https://github.com/hikorido/chat-history-prettier
+   https://github.com/hikorido/st-prettier-export
    ```
    或者手动克隆到酒馆的第三方扩展目录：
    ```bash
    cd public/scripts/extensions/third-party
-   git clone https://github.com/hikorido/chat-history-prettier
+   git clone https://github.com/hikorido/st-prettier-export
    ```
-3. 刷新页面后，在扩展设置中展开 **Pretty Chat Exporter 导出设置**，或点击输入框左侧魔棒菜单中的 **导出美化存档** 即可使用。
+3. 刷新页面后，在扩展设置中展开 **st-prettier-export 导出设置**，或点击输入框左侧魔棒菜单中的 **导出美化存档** 即可使用。

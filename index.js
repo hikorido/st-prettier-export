@@ -1,5 +1,5 @@
 jQuery(async () => {
-    const EXT_NAME = new URL(import.meta.url).pathname.split('/').slice(-2, -1)[0] || 'chat-history-prettier';
+    const EXT_NAME = new URL(import.meta.url).pathname.split('/').slice(-2, -1)[0] || 'st-prettier-export';
     const EXT_PATH = `third-party/${EXT_NAME}`;
 
     const DEFAULT_FALLBACK_FONT = '"KingHwaOldSong", "Noto Serif SC", "Songti SC", serif';
@@ -1641,7 +1641,7 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
             }
 
             console.warn('[PrettyChatExport] /api/extensions/version failed:', lastErr);
-            const ghRes = await fetch(`https://raw.githubusercontent.com/hikorido/st-pretty-export/main/manifest.json?t=${Date.now()}`);
+            const ghRes = await fetch(`https://raw.githubusercontent.com/hikorido/st-prettier-export/main/manifest.json?t=${Date.now()}`);
             if (ghRes.ok) {
                 const ghManifest = await ghRes.json();
                 const remoteVer = ghManifest.version || localVer;
@@ -2021,7 +2021,7 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
         <div id="pretty_chat_exporter_settings" class="extension_container">
             <div class="inline-drawer">
                 <div class="inline-drawer-toggle inline-drawer-header">
-                    <b>Pretty Chat Exporter 导出设置</b>
+                    <b>st-prettier-export 导出设置</b>
                     <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
                 </div>
                 <div class="inline-drawer-content" style="padding:10px 4px;">
