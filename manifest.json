@@ -1,0 +1,9 @@
+{
+    "display_name": "Pretty Chat Exporter",
+    "loading_order": 100,
+    "requires": [],
+    "optional": [],
+    "js": "index.js",
+    "author": "hikorido",
+    "version": "1.0.0"
+}
