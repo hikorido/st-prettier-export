@@ -2,8 +2,9 @@ jQuery(async () => {
     const EXT_NAME = 'st-pretty-export';
     const defaultSettings = {
         showInWand: true,
-        customTags: 'think, details',
+        customTags: 'think, details, recall, supplement, UpdateVariable',
         selectedRegexIds: [],
+        htmlWidgetMode: 'render',
         keepCollapsedInHtml: true
     };
 
@@ -23,6 +24,12 @@ jQuery(async () => {
             .replace(/&/g, '&amp;')
             .replace(/</g, '&lt;')
             .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+    }
+
+    function escapeAttr(str) {
+        return String(str)
+            .replace(/&/g, '&amp;')
             .replace(/"/g, '&quot;');
     }
 
@@ -49,24 +56,55 @@ jQuery(async () => {
         return new RegExp(regexStr, 'g');
     }
 
-    function parseMessage(rawText) {
+    function extractHtmlWidgets(text, widgetsOut) {
+        return text.replace(/```html\s*([\s\S]*?)```/gi, (_, htmlCode) => {
+            if (settings.htmlWidgetMode === 'render') {
+                const idx = widgetsOut.length;
+                widgetsOut.push(htmlCode.trim());
+                return `\n\n__PCE_WIDGET_${idx}__\n\n`;
+            }
+            return '';
+        });
+    }
+
+    function parseMessage(rawText, isMarkdownExport = false) {
         let text = rawText || '';
         const collapsedBlocks = [];
+        const widgets = [];
+
+        text = text.replace(/<StatusPlaceHolderImpl\s*\/?>/gi, '');
+
+        text = extractHtmlWidgets(text, widgets);
 
         const activeScripts = getActiveRegexScripts();
         activeScripts.forEach(script => {
             if (settings.selectedRegexIds.includes(script.id)) {
                 try {
                     const regex = parseRegexString(script.findRegex);
-                    text = text.replace(regex, (matched) => {
-                        if (settings.keepCollapsedInHtml && matched.trim()) {
-                            collapsedBlocks.push({
-                                title: `正则命中：${escapeHtml(script.scriptName || '未命名规则')}`,
-                                content: escapeHtml(matched.trim())
-                            });
+                    const replaceStr = script.replaceString || '';
+                    const isBeautifyRegex = /```html/i.test(replaceStr);
+
+                    text = text.replace(regex, (...args) => {
+                        const matched = args[0];
+                        if (isBeautifyRegex) {
+                            if (settings.htmlWidgetMode === 'strip') {
+                                return '';
+                            }
+                            let rendered = replaceStr.replace(/\{\{match\}\}/gi, matched);
+                            rendered = rendered.replace(/\$(\d+)/g, (_, n) => args[Number(n)] ?? '');
+                            return rendered;
+                        } else {
+                            if (!isMarkdownExport && settings.keepCollapsedInHtml && matched.trim()) {
+                                collapsedBlocks.push({
+                                    title: `正则剥离：${escapeHtml(script.scriptName || '未命名规则')}`,
+                                    content: escapeHtml(matched.trim())
+                                });
+                            }
+                            return replaceStr;
                         }
-                        return script.replaceString || '';
                     });
+
+                    text = extractHtmlWidgets(text, widgets);
                 } catch (e) {
                     console.warn('[PrettyChatExport] Regex parse error:', script.scriptName, e);
                 }
@@ -82,7 +120,7 @@ jQuery(async () => {
             try {
                 const tagRegex = new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?<\\/${tag}>\\s*`, 'gi');
                 text = text.replace(tagRegex, (matched) => {
-                    if (settings.keepCollapsedInHtml && matched.trim()) {
+                    if (!isMarkdownExport && settings.keepCollapsedInHtml && matched.trim()) {
                         collapsedBlocks.push({
                             title: `标签内容：<${escapeHtml(tag)}>`,
                             content: escapeHtml(matched.trim())
@@ -97,15 +135,26 @@ jQuery(async () => {
 
         return {
             cleanText: text.trim(),
-            collapsedBlocks
+            collapsedBlocks,
+            widgets
         };
     }
 
-    function formatMarkdownText(text) {
-        let html = escapeHtml(text);
-        html = html.replace(/\*\*([\s\S]+?)\*\*/g, '<strong>$1</strong>');
-        html = html.replace(/\*([^\*\n]+?)\*/g, '<em>$1</em>');
-        return html.split(/\n{2,}/).map(p => `<p>${p.replace(/\n/g, '<br>')}</p>`).join('');
+    function formatContentWithWidgets(text, widgets) {
+        const blocks = text.split(/\n{2,}/);
+        return blocks.map(block => {
+            const trimmed = block.trim();
+            if (!trimmed) return '';
+            const widgetMatch = trimmed.match(/^__PCE_WIDGET_(\d+)__$/);
+            if (widgetMatch) {
+                const widgetHtml = widgets[Number(widgetMatch[1])] || '';
+                return `<div class="widget-box"><iframe class="pce-widget-frame" sandbox="allow-scripts allow-same-origin" srcdoc="${escapeAttr(widgetHtml)}"></iframe></div>`;
+            }
+            let html = escapeHtml(trimmed);
+            html = html.replace(/\*\*([\s\S]+?)\*\*/g, '<strong>$1</strong>');
+            html = html.replace(/\*([^\*\n]+?)\*/g, '<em>$1</em>');
+            return `<p>${html.replace(/\n/g, '<br>')}</p>`;
+        }).join('');
     }
 
     function downloadFile(filename, content, mimeType) {
@@ -132,17 +181,20 @@ jQuery(async () => {
         const bodyHtml = messages.map(m => {
             const isUser = Boolean(m.is_user);
             const sender = escapeHtml(m.name || (isUser ? name1 : name2));
-            const { cleanText, collapsedBlocks } = parseMessage(m.mes);
+            const { cleanText, collapsedBlocks, widgets } = parseMessage(m.mes, false);
 
             const detailsHtml = collapsedBlocks.map(b =>
                 `<details><summary>${b.title}</summary><pre>${b.content}</pre></details>`
             ).join('');
 
+            const contentHtml = formatContentWithWidgets(cleanText, widgets);
+            if (!detailsHtml && !contentHtml) return '';
+
             return `
             <article class="msg ${isUser ? 'user' : 'char'}">
                 <div class="role">${sender}</div>
                 ${detailsHtml}
-                <div class="content">${formatMarkdownText(cleanText)}</div>
+                <div class="content">${contentHtml}</div>
             </article>`;
         }).join('\n');
 
@@ -167,10 +219,13 @@ header h1 { margin: 0 0 6px; font-size: 24px; font-weight: normal; }
 .msg.user { background: var(--user-bg); padding: 16px 20px; border-left: 2px solid var(--text); }
 .content p { margin: 0 0 1em; }
 .content p:last-child { margin-bottom: 0; }
+.widget-box { margin: 12px 0; width: 100%; }
+.pce-widget-frame { width: 100%; border: none; min-height: 48px; display: block; background: transparent; }
 details { margin: 8px 0 12px; font-size: 13px; color: var(--muted); border: 1px solid var(--border); padding: 6px 10px; font-family: sans-serif; }
 summary { cursor: pointer; user-select: none; }
 details pre { white-space: pre-wrap; word-break: break-all; margin: 8px 0 0; font-size: 12px; }
 body.hide-user .msg.user { display: none; }
+body.hide-widgets .widget-box { display: none; }
 @media (max-width: 600px) {
     body { font-size: 16px; line-height: 1.75; }
     .container { padding: 48px 16px 60px; }
@@ -179,6 +234,7 @@ body.hide-user .msg.user { display: none; }
 </head>
 <body>
 <div class="toolbar">
+    <button onclick="document.body.classList.toggle('hide-widgets')">显隐美化卡</button>
     <button onclick="document.body.classList.toggle('hide-user')">仅看角色</button>
     <button onclick="document.body.classList.toggle('dark')">日/夜</button>
 </div>
@@ -189,6 +245,22 @@ body.hide-user .msg.user { display: none; }
     </header>
     <main>${bodyHtml}</main>
 </div>
+<script>
+function resizeFrames() {
+    document.querySelectorAll('.pce-widget-frame').forEach(f => {
+        try {
+            if (f.contentWindow && f.contentWindow.document && f.contentWindow.document.body) {
+                const h = f.contentWindow.document.documentElement.scrollHeight || f.contentWindow.document.body.scrollHeight;
+                if (h > 20) f.style.height = (h + 12) + 'px';
+            }
+        } catch (e) {}
+    });
+}
+window.addEventListener('load', () => {
+    resizeFrames();
+    setInterval(resizeFrames, 800);
+});
+</script>
 </body>
 </html>`;
 
@@ -213,8 +285,11 @@ body.hide-user .msg.user { display: none; }
         messages.forEach(m => {
             const isUser = Boolean(m.is_user);
             const sender = m.name || (isUser ? name1 : name2);
-            const { cleanText } = parseMessage(m.mes);
-            mdLines.push(`### **${sender}**\n\n${cleanText}\n\n---\n`);
+            const { cleanText } = parseMessage(m.mes, true);
+            const stripped = cleanText.replace(/__PCE_WIDGET_\d+__/g, '').trim();
+            if (stripped) {
+                mdLines.push(`### **${sender}**\n\n${stripped}\n\n---\n`);
+            }
         });
 
         downloadFile(`${name2}_${dateStr}.md`, mdLines.join('\n'), 'text/markdown;charset=utf-8');
@@ -230,11 +305,15 @@ body.hide-user .msg.user { display: none; }
         }
         const html = scripts.map(s => {
             const checked = settings.selectedRegexIds.includes(s.id) ? 'checked' : '';
-            const preview = escapeHtml(s.findRegex.slice(0, 36)) + (s.findRegex.length > 36 ? '...' : '');
+            const isBeautify = /```html/i.test(s.replaceString || '');
+            const tagBadge = isBeautify
+                ? '<span style="color:#409eff;font-size:11px;">[美化]</span>'
+                : '<span style="color:#e6a23c;font-size:11px;">[清洗]</span>';
+            const preview = escapeHtml(s.findRegex.slice(0, 28)) + (s.findRegex.length > 28 ? '...' : '');
             return `
             <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;margin:4px 0;cursor:pointer;" title="${escapeHtml(s.findRegex)}">
                 <input type="checkbox" class="pce-regex-cb" data-id="${escapeHtml(s.id)}" ${checked}>
-                <span>[${s.scope}] ${escapeHtml(s.scriptName || '未命名')} <code style="font-size:11px;opacity:0.7;">${preview}</code></span>
+                <span>[${s.scope}]${tagBadge} ${escapeHtml(s.scriptName || '未命名')} <code style="font-size:11px;opacity:0.65;">${preview}</code></span>
             </label>`;
         }).join('');
         container.html(html);
@@ -263,12 +342,12 @@ body.hide-user .msg.user { display: none; }
             const match = repoUrl.match(/github\.com\/([^\/]+\/[^\/]+)/);
 
             if (!match) {
-                statusEl.text(`本地 v${localVer}（未配置 GitHub homePage）`);
+                statusEl.text(`本地 v${localVer}`);
                 return;
             }
 
             const repoPath = match[1].replace(/\.git$/, '');
-            const remoteRes = await fetch(`https://raw.githubusercontent.com/${repoPath}/main/manifest.json?t=${Date.now()}`);
+            const remoteRes = await fetch(`[https://raw.githubusercontent.com/$](https://raw.githubusercontent.com/$){repoPath}/main/manifest.json?t=${Date.now()}`);
             if (!remoteRes.ok) throw new Error('无法访问远端 manifest');
             const remoteManifest = await remoteRes.json();
             const remoteVer = remoteManifest.version || '0.0.0';
@@ -326,23 +405,37 @@ body.hide-user .msg.user { display: none; }
     function buildFilterControlsHtml(prefix) {
         return `
         <div style="margin-bottom:10px;">
-            <div style="font-weight:bold;margin-bottom:4px;">1. 自定义过滤 XML/HTML 标签（逗号分隔）</div>
-            <input type="text" id="${prefix}_custom_tags" class="text_pole" placeholder="例如：think, details, status" value="${escapeHtml(settings.customTags)}">
+            <div style="font-weight:bold;margin-bottom:4px;">1. HTML 美化组件处理方式（<code>\`\`\`html</code> 卡片）</div>
+            <select id="${prefix}_widget_mode" class="text_pole">
+                <option value="render" ${settings.htmlWidgetMode === 'render' ? 'selected' : ''}>1. 保留并渲染美化（导出后可正常显示卡片样式）</option>
+                <option value="strip" ${settings.htmlWidgetMode === 'strip' ? 'selected' : ''}>2. 直接筛选掉（纯享小说文字版）</option>
+            </select>
+        </div>
+        <div style="margin-bottom:10px;">
+            <div style="font-weight:bold;margin-bottom:4px;">2. 自定义过滤 XML/HTML 标签（逗号分隔）</div>
+            <input type="text" id="${prefix}_custom_tags" class="text_pole" placeholder="例如：think, details, recall, supplement" value="${escapeHtml(settings.customTags)}">
         </div>
         <div style="margin-bottom:10px;">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-                <span style="font-weight:bold;">2. 同步应用当前启用的 Regex 清洗规则</span>
+                <span style="font-weight:bold;">3. 同步应用当前启用的 Regex 规则</span>
                 <button id="${prefix}_refresh_regex" class="menu_button" style="padding:2px 8px;font-size:12px;">刷新列表</button>
             </div>
-            <div id="${prefix}_regex_list" style="max-height:140px;overflow-y:auto;border:1px solid var(--SmartThemeBorderColor);padding:6px;border-radius:4px;"></div>
+            <div id="${prefix}_regex_list" style="max-height:150px;overflow-y:auto;border:1px solid var(--SmartThemeBorderColor);padding:6px;border-radius:4px;"></div>
         </div>
         <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;margin-bottom:12px;cursor:pointer;">
             <input type="checkbox" id="${prefix}_keep_collapsed" ${settings.keepCollapsedInHtml ? 'checked' : ''}>
-            <span>在导出的 HTML 中用折叠框保留被过滤内容（取消则彻底删除）</span>
+            <span>在导出的 HTML 中用折叠框保留被剥离的标签/变量内容（取消则彻底删除）</span>
         </label>`;
     }
 
     function bindFilterControlEvents(prefix) {
+        $(`#${prefix}_widget_mode`).on('change', function () {
+            settings.htmlWidgetMode = $(this).val();
+            saveSettings();
+            const other = prefix === 'pce_panel' ? 'pce_popup' : 'pce_panel';
+            $(`#${other}_widget_mode`).val(settings.htmlWidgetMode);
+        });
+
         $(`#${prefix}_custom_tags`).on('input', function () {
             settings.customTags = $(this).val();
             saveSettings();
