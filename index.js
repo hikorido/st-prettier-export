@@ -1,5 +1,6 @@
 jQuery(async () => {
     const EXT_NAME = 'st-pretty-export';
+    const EXT_PATH = `third-party/${EXT_NAME}`;
     const defaultSettings = {
         showInWand: true,
         customTags: 'think, details, recall, supplement, UpdateVariable',
@@ -73,7 +74,6 @@ jQuery(async () => {
         const widgets = [];
 
         text = text.replace(/<StatusPlaceHolderImpl\s*\/?>/gi, '');
-
         text = extractHtmlWidgets(text, widgets);
 
         const activeScripts = getActiveRegexScripts();
@@ -148,7 +148,7 @@ jQuery(async () => {
             const widgetMatch = trimmed.match(/^__PCE_WIDGET_(\d+)__$/);
             if (widgetMatch) {
                 const widgetHtml = widgets[Number(widgetMatch[1])] || '';
-                return `<div class="widget-box"><iframe class="pce-widget-frame" sandbox="allow-scripts allow-same-origin" srcdoc="${escapeAttr(widgetHtml)}"></iframe></div>`;
+                return `<div class="widget-box"><iframe class="pce-widget-frame" scrolling="no" sandbox="allow-scripts allow-same-origin" srcdoc="${escapeAttr(widgetHtml)}"></iframe></div>`;
             }
             let html = escapeHtml(trimmed);
             html = html.replace(/\*\*([\s\S]+?)\*\*/g, '<strong>$1</strong>');
@@ -219,8 +219,8 @@ header h1 { margin: 0 0 6px; font-size: 24px; font-weight: normal; }
 .msg.user { background: var(--user-bg); padding: 16px 20px; border-left: 2px solid var(--text); }
 .content p { margin: 0 0 1em; }
 .content p:last-child { margin-bottom: 0; }
-.widget-box { margin: 12px 0; width: 100%; }
-.pce-widget-frame { width: 100%; border: none; min-height: 48px; display: block; background: transparent; }
+.widget-box { margin: 10px 0; width: 100%; }
+.pce-widget-frame { width: 100%; height: 42px; border: none; display: block; background: transparent; overflow: hidden; }
 details { margin: 8px 0 12px; font-size: 13px; color: var(--muted); border: 1px solid var(--border); padding: 6px 10px; font-family: sans-serif; }
 summary { cursor: pointer; user-select: none; }
 details pre { white-space: pre-wrap; word-break: break-all; margin: 8px 0 0; font-size: 12px; }
@@ -246,20 +246,32 @@ body.hide-widgets .widget-box { display: none; }
     <main>${bodyHtml}</main>
 </div>
 <script>
-function resizeFrames() {
-    document.querySelectorAll('.pce-widget-frame').forEach(f => {
+function bindFrameResize(f) {
+    const sync = () => {
         try {
-            if (f.contentWindow && f.contentWindow.document && f.contentWindow.document.body) {
-                const h = f.contentWindow.document.documentElement.scrollHeight || f.contentWindow.document.body.scrollHeight;
-                if (h > 20) f.style.height = (h + 12) + 'px';
+            const doc = f.contentWindow && f.contentWindow.document;
+            if (!doc || !doc.body) return;
+            doc.documentElement.style.height = 'auto';
+            doc.body.style.height = 'auto';
+            const h = doc.body.offsetHeight;
+            if (h > 10 && f.dataset.lastH !== String(h)) {
+                f.dataset.lastH = String(h);
+                f.style.height = (h + 4) + 'px';
             }
+        } catch (e) {}
+    };
+    f.addEventListener('load', () => {
+        sync();
+        try {
+            const doc = f.contentWindow.document;
+            if (window.ResizeObserver && doc.body) {
+                new ResizeObserver(sync).observe(doc.body);
+            }
+            doc.addEventListener('click', () => setTimeout(sync, 60));
         } catch (e) {}
     });
 }
-window.addEventListener('load', () => {
-    resizeFrames();
-    setInterval(resizeFrames, 800);
-});
+document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
 </script>
 </body>
 </html>`;
@@ -335,7 +347,7 @@ window.addEventListener('load', () => {
         const statusEl = $('#pce_version_status');
         statusEl.text('正在检查远端仓库...');
         try {
-            const localRes = await fetch(`/scripts/extensions/third-party/${EXT_NAME}/manifest.json?t=${Date.now()}`);
+            const localRes = await fetch(`/scripts/extensions/${EXT_PATH}/manifest.json?t=${Date.now()}`);
             const localManifest = await localRes.json();
             const localVer = localManifest.version || '0.0.0';
             const repoUrl = localManifest.homePage || '';
@@ -347,7 +359,7 @@ window.addEventListener('load', () => {
             }
 
             const repoPath = match[1].replace(/\.git$/, '');
-            const remoteRes = await fetch(`[https://raw.githubusercontent.com/$](https://raw.githubusercontent.com/$){repoPath}/main/manifest.json?t=${Date.now()}`);
+            const remoteRes = await fetch(`https://raw.githubusercontent.com/${repoPath}/main/manifest.json?t=${Date.now()}`);
             if (!remoteRes.ok) throw new Error('无法访问远端 manifest');
             const remoteManifest = await remoteRes.json();
             const remoteVer = remoteManifest.version || '0.0.0';
@@ -360,7 +372,7 @@ window.addEventListener('load', () => {
                 $('#pce_update_now_btn').hide();
             }
         } catch (err) {
-            statusEl.text('版本检查失败，请确认仓库为 Public 或网络通畅');
+            statusEl.text('版本检查失败，请检查网络连接');
         }
     }
 
@@ -371,7 +383,7 @@ window.addEventListener('load', () => {
             const res = await fetch('/api/extensions/update', {
                 method: 'POST',
                 headers: SillyTavern.getContext().getRequestHeaders(),
-                body: JSON.stringify({ extensionName: EXT_NAME, global: false })
+                body: JSON.stringify({ extensionName: EXT_PATH, global: false })
             });
             if (res.ok) {
                 toastr.success('扩展更新成功，即将刷新页面...');
