@@ -600,23 +600,48 @@ function bindFrameResize(f) {
             if (!doc || !doc.body) return;
             doc.documentElement.style.height = 'auto';
             doc.body.style.height = 'auto';
-            const h = doc.body.offsetHeight;
+            const h = Math.max(
+                doc.body.scrollHeight || 0,
+                doc.documentElement ? (doc.documentElement.scrollHeight || 0) : 0,
+                doc.body.offsetHeight || 0
+            );
             if (h > 10 && f.dataset.lastH !== String(h)) {
                 f.dataset.lastH = String(h);
-                f.style.height = (h + 4) + 'px';
+                f.style.height = (h + 6) + 'px';
             }
         } catch (e) {}
     };
-    f.addEventListener('load', () => {
-        sync();
+    const attach = () => {
+        if (f.dataset.pceBound === '1') {
+            sync();
+            return;
+        }
         try {
-            const doc = f.contentWindow.document;
-            if (window.ResizeObserver && doc.body) {
-                new ResizeObserver(sync).observe(doc.body);
+            const doc = f.contentWindow && f.contentWindow.document;
+            if (!doc || !doc.body) return;
+            f.dataset.pceBound = '1';
+            sync();
+            if (window.ResizeObserver) {
+                const ro = new ResizeObserver(sync);
+                ro.observe(doc.body);
+                if (doc.documentElement) ro.observe(doc.documentElement);
             }
-            doc.addEventListener('click', () => setTimeout(sync, 60));
+            if (window.MutationObserver) {
+                new MutationObserver(sync).observe(doc.body, { childList: true, subtree: true, attributes: true });
+            }
+            doc.addEventListener('click', () => {
+                setTimeout(sync, 60);
+                setTimeout(sync, 250);
+            });
+            doc.addEventListener('transitionend', sync);
+            setTimeout(sync, 150);
+            setTimeout(sync, 500);
         } catch (e) {}
-    });
+    };
+    f.addEventListener('load', attach);
+    if (f.contentWindow && f.contentWindow.document && f.contentWindow.document.readyState === 'complete') {
+        attach();
+    }
 }
 document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
 </script>
