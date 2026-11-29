@@ -42,11 +42,59 @@ jQuery(async () => {
             ? ctx.characters[charId].data.extensions.regex_scripts
             : [];
 
+        const presetScripts = Array.isArray(ctx.extensionSettings?.preset_regex) ? ctx.extensionSettings.preset_regex : [];
+
+        const disabledIdsFromDom = new Set();
+        $('#saved_regex_scripts .regex_script_item, #saved_scoped_scripts .regex_script_item, [id^="regex_"] .regex_script_item').each(function () {
+            const $item = $(this);
+            const id = $item.attr('id') || $item.data('id');
+            if (!id) return;
+
+            const isItemOff = $item.hasClass('disabled')
+                || $item.find('.regex_script_name').css('text-decoration-line') === 'line-through'
+                || $item.find('input[type="checkbox"].disable_regex').is(':checked');
+
+            const $group = $item.closest('.regex-group, .regex_group, [data-group]');
+            let isGroupOff = false;
+            if ($group.length) {
+                const $groupToggle = $group.find('> .regex-group-header input[type="checkbox"], > .inline-drawer-toggle input[type="checkbox"]').first();
+                if ($groupToggle.length && !$groupToggle.is(':checked')) {
+                    isGroupOff = true;
+                }
+                if ($group.hasClass('disabled') || $group.attr('data-disabled') === 'true') {
+                    isGroupOff = true;
+                }
+            }
+
+            if (isItemOff || isGroupOff) {
+                disabledIdsFromDom.add(String(id));
+            }
+        });
+
+        const disabledGroups = new Set();
+        const groupMap = ctx.extensionSettings?.regex_groups || ctx.extensionSettings?.regexGroups || {};
+        if (groupMap && typeof groupMap === 'object') {
+            Object.entries(groupMap).forEach(([gId, gVal]) => {
+                if (gVal && (gVal.disabled === true || gVal.enabled === false)) {
+                    disabledGroups.add(String(gId));
+                }
+            });
+        }
+
         const all = [
             ...globalScripts.map(s => ({ ...s, scope: '全局' })),
+            ...presetScripts.map(s => ({ ...s, scope: '预设' })),
             ...charScripts.map(s => ({ ...s, scope: '角色' }))
         ];
-        return all.filter(s => s && !s.disabled && s.findRegex);
+
+        return all.filter(s => {
+            if (!s || !s.findRegex) return false;
+            if (s.disabled === true) return false;
+            if (s.id && disabledIdsFromDom.has(String(s.id))) return false;
+            if (s.groupId && disabledGroups.has(String(s.groupId))) return false;
+            if (s.group && disabledGroups.has(String(s.group))) return false;
+            return true;
+        });
     }
 
     function parseRegexString(regexStr) {
