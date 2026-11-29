@@ -262,6 +262,12 @@ jQuery(async () => {
         return hits;
     }
 
+    function hasEffectiveDepthLimit(s) {
+        const hasMin = s.minDepth !== null && s.minDepth !== undefined && s.minDepth !== '' && Number(s.minDepth) > 0;
+        const hasMax = s.maxDepth !== null && s.maxDepth !== undefined && s.maxDepth !== '' && Number.isFinite(Number(s.maxDepth));
+        return hasMin || hasMax;
+    }
+
     function getCategorizedRegexScripts(messages = null) {
         const active = getActiveRegexScripts();
         const displayScripts = [];
@@ -276,6 +282,7 @@ jQuery(async () => {
                     ...s,
                     ruleKey: getRuleKey(s),
                     isBeautify: /```html/i.test(s.replaceString || ''),
+                    hasDepthLimit: hasEffectiveDepthLimit(s),
                     hitCount,
                     matchedTags: []
                 });
@@ -295,6 +302,9 @@ jQuery(async () => {
         }
         if (Array.isArray(settings.selectedRegexIds) && settings.selectedRegexIds.includes(key)) {
             return 'apply';
+        }
+        if (!script.isBeautify && (script.hasDepthLimit || hasEffectiveDepthLimit(script))) {
+            return 'keep';
         }
         return 'apply';
     }
@@ -1215,6 +1225,9 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
             const typeBadge = s.isBeautify
                 ? '<span style="color:#409eff;font-size:11px;">[美化]</span>'
                 : '<span style="color:#e6a23c;font-size:11px;">[清洗]</span>';
+            const depthBadge = s.hasDepthLimit
+                ? '<span style="opacity:0.65;font-size:11px;margin-left:3px;" title="该规则设置了楼层深度限制，默认跳过">[限楼层]</span>'
+                : '';
             const tagBadge = s.matchedTags && s.matchedTags.length > 0
                 ? `<span style="opacity:0.75;font-size:11px;margin-left:4px;">(${escapeHtml(s.matchedTags.map(t => t.display).join(', '))})</span>`
                 : '';
@@ -1241,7 +1254,7 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
             return `
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:5px 0;border-bottom:1px dashed var(--SmartThemeBorderColor);">
                 <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;" title="${escapeHtml(s.findRegex)}">
-                    ${scopeTag}${typeBadge} <span>${escapeHtml(s.scriptName || '未命名')}</span>${tagBadge}${hitHint}
+                    ${scopeTag}${typeBadge}${depthBadge} <span>${escapeHtml(s.scriptName || '未命名')}</span>${tagBadge}${hitHint}
                 </div>
                 <select class="text_pole pce-rule-action-sel" data-key="${escapeHtml(s.ruleKey)}" data-scope="${escapeHtml(s.scope)}" style="width:auto;min-width:142px;padding:3px 6px;font-size:13px;margin:0;flex-shrink:0;">
                     ${optionsHtml}
@@ -1539,7 +1552,7 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
             ${buildFilterControlsHtml('pce_popup')}
             <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:14px;">
                 <button id="pce_popup_md" class="menu_button">导出 Markdown</button>
-                <button id="pce_popup_html" class="menu_button">导出单文件 HTML</button>
+                <button id="pce_popup_html" class="menu_button">导出 HTML</button>
             </div>
         </div>`;
 
@@ -1578,7 +1591,7 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
 
                     <div style="display:flex;gap:8px;margin-top:10px;">
                         <button id="pce_panel_md" class="menu_button" style="flex:1;">导出 Markdown</button>
-                        <button id="pce_panel_html" class="menu_button" style="flex:1;">导出单文件 HTML</button>
+                        <button id="pce_panel_html" class="menu_button" style="flex:1;">导出 HTML</button>
                     </div>
                 </div>
             </div>
