@@ -598,13 +598,13 @@ function bindFrameResize(f) {
         try {
             const doc = f.contentWindow && f.contentWindow.document;
             if (!doc || !doc.body) return;
-            doc.documentElement.style.height = 'auto';
-            doc.body.style.height = 'auto';
-            const h = Math.max(
-                doc.body.scrollHeight || 0,
-                doc.documentElement ? (doc.documentElement.scrollHeight || 0) : 0,
-                doc.body.offsetHeight || 0
-            );
+            let h = 0;
+            for (const ch of doc.body.children) {
+                const r = ch.getBoundingClientRect();
+                if (r.height > 0 && r.bottom > h) h = r.bottom;
+            }
+            if (h <= 10) h = doc.body.offsetHeight || 0;
+            h = Math.ceil(h);
             if (h > 10 && f.dataset.lastH !== String(h)) {
                 f.dataset.lastH = String(h);
                 f.style.height = (h + 6) + 'px';
@@ -622,12 +622,7 @@ function bindFrameResize(f) {
             f.dataset.pceBound = '1';
             sync();
             if (window.ResizeObserver) {
-                const ro = new ResizeObserver(sync);
-                ro.observe(doc.body);
-                if (doc.documentElement) ro.observe(doc.documentElement);
-            }
-            if (window.MutationObserver) {
-                new MutationObserver(sync).observe(doc.body, { childList: true, subtree: true, attributes: true });
+                new ResizeObserver(sync).observe(doc.body);
             }
             doc.addEventListener('click', () => {
                 setTimeout(sync, 60);
