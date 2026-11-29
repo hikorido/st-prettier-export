@@ -24,7 +24,9 @@ jQuery(async () => {
             'bracket:think': 'collapse',
             'bracket:status': 'collapse'
         },
+        ruleActions: {},
         selectedRegexIds: [],
+        presetConfigs: {},
         htmlWidgetMode: 'render'
     };
 
@@ -34,10 +36,68 @@ jQuery(async () => {
     }
     const settings = Object.assign({}, defaultSettings, context.extensionSettings[EXT_NAME]);
     settings.tagActions = Object.assign({}, defaultSettings.tagActions, settings.tagActions || {});
+    settings.ruleActions = Object.assign({}, settings.ruleActions || {});
+    settings.presetConfigs = Object.assign({}, settings.presetConfigs || {});
     context.extensionSettings[EXT_NAME] = settings;
 
     function saveSettings() {
         context.saveSettingsDebounced();
+    }
+
+    function getActivePresetInfo(ctx = SillyTavern.getContext()) {
+        const name = ctx.chatCompletionSettings?.preset_settings_openai || '';
+        const presetsObj = ctx.chatCompletionSettings?.presets || {};
+        const existingNames = new Set(Object.keys(presetsObj));
+        if (name) existingNames.add(name);
+        return { name, existingNames };
+    }
+
+    function getBasePresetName(name) {
+        return String(name || '')
+            .replace(/[\s_-]*[vV]?\d+(?:\.\d+)*[a-zA-Z]?$/g, '')
+            .replace(/[\s_-]*(?:\(\d+\)|\[\d+\]|测试|test|beta|alpha)$/gi, '')
+            .trim()
+            .toLowerCase();
+    }
+
+    function syncPresetConfigs() {
+        const { name, existingNames } = getActivePresetInfo();
+        let changed = false;
+
+        if (name && !settings.presetConfigs[name]) {
+            const baseName = getBasePresetName(name);
+            let inherited = null;
+            if (baseName) {
+                const candidates = Object.entries(settings.presetConfigs)
+                    .filter(([k]) => getBasePresetName(k) === baseName)
+                    .sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0));
+                if (candidates.length > 0) {
+                    inherited = candidates[0][1];
+                }
+            }
+            settings.presetConfigs[name] = inherited
+                ? {
+                    ruleActions: Object.assign({}, inherited.ruleActions || {}),
+                    tagActions: Object.assign({}, inherited.tagActions || {}),
+                    updatedAt: Date.now()
+                }
+                : { ruleActions: {}, tagActions: {}, updatedAt: Date.now() };
+            changed = true;
+        } else if (name && settings.presetConfigs[name]) {
+            settings.presetConfigs[name].updatedAt = Date.now();
+        }
+
+        if (existingNames.size > 0) {
+            Object.keys(settings.presetConfigs).forEach(k => {
+                if (!existingNames.has(k)) {
+                    delete settings.presetConfigs[k];
+                    changed = true;
+                }
+            });
+        }
+
+        if (changed) saveSettings();
+        return name ? settings.presetConfigs[name] : null;
     }
 
     function escapeHtml(str) {
@@ -173,6 +233,108 @@ jQuery(async () => {
         });
     }
 
+    function getRuleKey(s) {
+        return String(s.id || `${s.scriptName}_${s.findRegex}`);
+    }
+
+    function isPromptOnlyOrDepthLimited(s) {
+        const isPromptOnly = s.promptOnly === true && s.markdownOnly !== true;
+        const hasMinDepth = s.minDepth !== undefined && s.minDepth !== null && s.minDepth !== '';
+        const hasMaxDepth = s.maxDepth !== undefined && s.maxDepth !== null && s.maxDepth !== '';
+        return isPromptOnly || hasMinDepth || hasMaxDepth;
+    }
+
+    function countRegexHits(regexStr, messages) {
+        let hits = 0;
+        try {
+            const regex = parseRegexString(regexStr);
+            messages.forEach(m => {
+                const txt = m.mes || '';
+                if (!txt) return;
+                regex.lastIndex = 0;
+                const matches = txt.match(regex);
+                if (matches) hits += matches.length;
+            });
+        } catch (e) {
+            return 0;
+        }
+        return hits;
+    }
+
+    function getCategorizedRegexScripts(messages = null) {
+        const active = getActiveRegexScripts();
+        const displayScripts = [];
+        const ignoredScripts = [];
+
+        active.forEach(s => {
+            if (isPromptOnlyOrDepthLimited(s)) {
+                ignoredScripts.push(s);
+            } else {
+                const hitCount = Array.isArray(messages) ? countRegexHits(s.findRegex, messages) : 0;
+                displayScripts.push({
+                    ...s,
+                    ruleKey: getRuleKey(s),
+                    isBeautify: /```html/i.test(s.replaceString || ''),
+                    hitCount,
+                    matchedTags: []
+                });
+            }
+        });
+
+        return { displayScripts, ignoredScripts };
+    }
+
+    function getRuleAction(script, presetCfg) {
+        const key = script.ruleKey || getRuleKey(script);
+        if (script.scope === '预设' && presetCfg && presetCfg.ruleActions && presetCfg.ruleActions[key]) {
+            return presetCfg.ruleActions[key];
+        }
+        if (script.scope !== '预设' && settings.ruleActions[key]) {
+            return settings.ruleActions[key];
+        }
+        if (Array.isArray(settings.selectedRegexIds) && settings.selectedRegexIds.includes(key)) {
+            return 'apply';
+        }
+        return 'apply';
+    }
+
+    function setRuleAction(script, action, presetCfg) {
+        const key = script.ruleKey || getRuleKey(script);
+        if (script.scope === '预设' && presetCfg) {
+            presetCfg.ruleActions[key] = action;
+            presetCfg.updatedAt = Date.now();
+        } else {
+            settings.ruleActions[key] = action;
+        }
+    }
+
+    function getTagAction(tagItem, presetCfg) {
+        const key = tagItem.key;
+        if (!tagItem.isUserOnly && presetCfg && presetCfg.tagActions && presetCfg.tagActions[key]) {
+            return presetCfg.tagActions[key];
+        }
+        if (settings.tagActions[key]) {
+            return settings.tagActions[key];
+        }
+        if (tagItem.type === 'comment') return 'strip';
+        if (['content', 'story', 'text', 'output', 'response', 'novel', 'chapter', '本轮用户输入'].includes(tagItem.lower)) {
+            return 'unwrap';
+        }
+        if (['recall', 'supplement'].includes(tagItem.lower)) {
+            return 'strip';
+        }
+        return 'collapse';
+    }
+
+    function setTagAction(key, isUserOnly, action, presetCfg) {
+        if (!isUserOnly && presetCfg) {
+            presetCfg.tagActions[key] = action;
+            presetCfg.updatedAt = Date.now();
+        } else {
+            settings.tagActions[key] = action;
+        }
+    }
+
     const IGNORED_HTML_TAGS = new Set([
         'br', 'hr', 'p', 'span', 'div', 'em', 'i', 'b', 'strong', 'u', 's',
         'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'li', 'a', 'img',
@@ -182,10 +344,11 @@ jQuery(async () => {
         'statusplaceholderimpl'
     ]);
 
-    function scanChatTags() {
+    function scanChatState() {
         const { chat } = SillyTavern.getContext();
         const messages = Array.isArray(chat) ? chat.filter(m => !m.is_system) : [];
-        const activeScripts = getActiveRegexScripts();
+        const presetCfg = syncPresetConfigs();
+        const { displayScripts, ignoredScripts } = getCategorizedRegexScripts(messages);
         const tagMap = new Map();
         const topLevelKeys = new Set();
         const childKeyMap = new Map();
@@ -202,6 +365,9 @@ jQuery(async () => {
                     lower,
                     display: displayOverride || (type === 'angle' ? `<${rawName}>` : `[${rawName}]`),
                     count: 0,
+                    userCount: 0,
+                    aiCount: 0,
+                    isUserOnly: false,
                     matchedRegex: null,
                     isTopLevel: false,
                     children: []
@@ -211,13 +377,23 @@ jQuery(async () => {
         };
 
         messages.forEach(m => {
+            const isUser = Boolean(m.is_user);
             let text = (m.mes || '').replace(/```[\s\S]*?```/g, s => ' '.repeat(s.length));
             const spans = [];
+
+            const recordCount = (item) => {
+                item.count += 1;
+                if (isUser) {
+                    item.userCount += 1;
+                } else {
+                    item.aiCount += 1;
+                }
+            };
 
             text = text.replace(/<!--[\s\S]*?-->/g, (matched, offset) => {
                 const item = ensureTag('comment', 'html', '<!-- 注释/草稿 -->');
                 if (item) {
-                    item.count += 1;
+                    recordCount(item);
                     spans.push({ key: item.key, start: offset, end: offset + matched.length });
                 }
                 return ' '.repeat(matched.length);
@@ -242,7 +418,7 @@ jQuery(async () => {
                                 const open = stack.splice(i, stack.length - i)[0];
                                 const item = ensureTag('angle', open.rawName);
                                 if (item) {
-                                    item.count += 1;
+                                    recordCount(item);
                                     spans.push({ key: item.key, start: open.start, end: match.index + match[0].length });
                                 }
                                 break;
@@ -262,7 +438,7 @@ jQuery(async () => {
                                 const open = stack.splice(i, stack.length - i)[0];
                                 const item = ensureTag('bracket', open.rawName);
                                 if (item) {
-                                    item.count += 1;
+                                    recordCount(item);
                                     spans.push({ key: item.key, start: open.start, end: match.index + match[0].length });
                                 }
                                 break;
@@ -293,6 +469,7 @@ jQuery(async () => {
 
         tagMap.forEach(item => {
             item.isTopLevel = topLevelKeys.has(item.key);
+            item.isUserOnly = item.userCount > 0 && item.aiCount === 0;
             const cSet = childKeyMap.get(item.key);
             if (cSet) {
                 item.children = Array.from(cSet).map(k => tagMap.get(k)).filter(Boolean);
@@ -304,27 +481,30 @@ jQuery(async () => {
                     ? new RegExp(`<\\s*${nameEsc}\\b`, 'i')
                     : new RegExp(`\\\\?\\[\\s*${nameEsc}\\b`, 'i');
 
-                const matched = activeScripts.find(s => patternCheck.test(s.findRegex));
+                const matched = displayScripts.find(s => patternCheck.test(s.findRegex));
                 if (matched) {
                     item.matchedRegex = matched;
+                    matched.matchedTags.push(item);
                 }
             }
 
-            if (!settings.tagActions[item.key]) {
-                if (item.type === 'comment') {
-                    settings.tagActions[item.key] = 'strip';
-                } else if (item.matchedRegex) {
-                    const isBeautify = /```html/i.test(item.matchedRegex.replaceString || '');
-                    settings.tagActions[item.key] = isBeautify ? 'keep' : 'collapse';
-                } else if (['content', 'story', 'text', 'output', 'response', 'novel', 'chapter', '本轮用户输入'].includes(item.lower)) {
-                    settings.tagActions[item.key] = 'unwrap';
-                } else {
-                    settings.tagActions[item.key] = 'collapse';
-                }
+            if (!item.matchedRegex) {
+                const action = getTagAction(item, presetCfg);
+                setTagAction(item.key, item.isUserOnly, action, presetCfg);
             }
         });
 
-        return Array.from(tagMap.values()).sort((a, b) => b.count - a.count);
+        displayScripts.forEach(s => {
+            const action = getRuleAction(s, presetCfg);
+            setRuleAction(s, action, presetCfg);
+        });
+
+        return {
+            tags: Array.from(tagMap.values()).sort((a, b) => b.count - a.count),
+            displayScripts,
+            ignoredScripts,
+            presetCfg
+        };
     }
 
     function parseRegexString(regexStr) {
@@ -421,59 +601,92 @@ jQuery(async () => {
         }
     }
 
-    function parseMessage(rawText, isMarkdownExport = false, scannedTags = []) {
+    function parseMessage(rawText, isMarkdownExport = false, scanState = null) {
         let text = rawText || '';
         const collapsedBlocks = [];
         const widgets = [];
+        const { tags = [], displayScripts = [], presetCfg = null } = scanState || {};
 
         text = text.replace(/<StatusPlaceHolderImpl\s*\/?>/gi, '');
         text = extractHtmlWidgets(text, widgets);
 
-        scannedTags.forEach(item => {
-            const action = settings.tagActions[item.key] || 'keep';
+        const standaloneTags = tags.filter(item => !item.matchedRegex);
+
+        standaloneTags.forEach(item => {
+            const action = getTagAction(item, presetCfg);
             if (action === 'unwrap' || action === 'strip') {
                 text = applySingleTagRule(text, item, action, collapsedBlocks, isMarkdownExport);
             }
         });
 
-        const activeScripts = getActiveRegexScripts();
-        activeScripts.forEach(script => {
-            const scriptKey = script.id || `${script.scriptName}_${script.findRegex}`;
-            if (settings.selectedRegexIds.includes(scriptKey)) {
-                try {
-                    const regex = parseRegexString(script.findRegex);
-                    const replaceStr = script.replaceString || '';
-                    const isBeautifyRegex = /```html/i.test(replaceStr);
+        displayScripts.forEach(script => {
+            const action = getRuleAction(script, presetCfg);
+            if (action === 'keep') return;
 
-                    text = text.replace(regex, (...args) => {
-                        const matched = args[0];
-                        if (isBeautifyRegex) {
-                            if (settings.htmlWidgetMode === 'strip') {
-                                return '';
-                            }
-                            let rendered = replaceStr.replace(/\{\{match\}\}/gi, matched);
-                            rendered = rendered.replace(/\$(\d+)/g, (_, n) => args[Number(n)] ?? '');
-                            return rendered;
-                        } else {
-                            if (!isMarkdownExport && matched.trim()) {
-                                collapsedBlocks.push({
-                                    title: `正则剥离：${escapeHtml(script.scriptName || '未命名规则')}`,
-                                    content: escapeHtml(matched.trim())
-                                });
-                            }
-                            return replaceStr;
-                        }
+            if (action === 'unwrap') {
+                if (script.matchedTags && script.matchedTags.length > 0) {
+                    script.matchedTags.forEach(tagItem => {
+                        text = applySingleTagRule(text, tagItem, 'unwrap', collapsedBlocks, isMarkdownExport);
                     });
-
-                    text = extractHtmlWidgets(text, widgets);
-                } catch (e) {
-                    console.warn('[PrettyChatExport] Regex parse error:', script.scriptName, e);
                 }
+                return;
+            }
+
+            try {
+                const regex = parseRegexString(script.findRegex);
+                const replaceStr = script.replaceString || '';
+
+                if (action === 'strip') {
+                    text = text.replace(regex, '');
+                    if (script.matchedTags && script.matchedTags.length > 0) {
+                        script.matchedTags.forEach(tagItem => {
+                            text = applySingleTagRule(text, tagItem, 'strip', collapsedBlocks, isMarkdownExport);
+                        });
+                    }
+                    return;
+                }
+
+                if (action === 'collapse') {
+                    text = text.replace(regex, (matched) => {
+                        if (!isMarkdownExport && matched.trim()) {
+                            collapsedBlocks.push({
+                                title: `正则折叠：${escapeHtml(script.scriptName || '未命名规则')}`,
+                                content: escapeHtml(matched.trim())
+                            });
+                        }
+                        return '';
+                    });
+                    return;
+                }
+
+                text = text.replace(regex, (...args) => {
+                    const matched = args[0];
+                    if (script.isBeautify) {
+                        if (settings.htmlWidgetMode === 'strip') {
+                            return '';
+                        }
+                        let rendered = replaceStr.replace(/\{\{match\}\}/gi, matched);
+                        rendered = rendered.replace(/\$(\d+)/g, (_, n) => args[Number(n)] ?? '');
+                        return rendered;
+                    } else {
+                        if (!isMarkdownExport && matched.trim()) {
+                            collapsedBlocks.push({
+                                title: `正则剥离：${escapeHtml(script.scriptName || '未命名规则')}`,
+                                content: escapeHtml(matched.trim())
+                            });
+                        }
+                        return replaceStr;
+                    }
+                });
+
+                text = extractHtmlWidgets(text, widgets);
+            } catch (e) {
+                console.warn('[PrettyChatExport] Regex parse error:', script.scriptName, e);
             }
         });
 
-        scannedTags.forEach(item => {
-            const action = settings.tagActions[item.key] || 'keep';
+        standaloneTags.forEach(item => {
+            const action = getTagAction(item, presetCfg);
             if (action === 'collapse') {
                 text = applySingleTagRule(text, item, 'collapse', collapsedBlocks, isMarkdownExport);
             }
@@ -521,14 +734,14 @@ jQuery(async () => {
             toastr.warning('当前没有可导出的聊天记录');
             return;
         }
-        const scannedTags = scanChatTags();
+        const scanState = scanChatState();
         const messages = chat.filter(m => !m.is_system);
         const dateStr = new Date().toISOString().slice(0, 10);
 
         const bodyHtml = messages.map(m => {
             const isUser = Boolean(m.is_user);
             const sender = escapeHtml(m.name || (isUser ? name1 : name2));
-            const { cleanText, collapsedBlocks, widgets } = parseMessage(m.mes, false, scannedTags);
+            const { cleanText, collapsedBlocks, widgets } = parseMessage(m.mes, false, scanState);
 
             const detailsHtml = collapsedBlocks.map(b =>
                 `<details><summary>${b.title}</summary><pre>${b.content}</pre></details>`
@@ -652,7 +865,7 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
             toastr.warning('当前没有可导出的聊天记录');
             return;
         }
-        const scannedTags = scanChatTags();
+        const scanState = scanChatState();
         const messages = chat.filter(m => !m.is_system);
         const dateStr = new Date().toISOString().slice(0, 10);
 
@@ -665,7 +878,7 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
         messages.forEach(m => {
             const isUser = Boolean(m.is_user);
             const sender = m.name || (isUser ? name1 : name2);
-            const { cleanText } = parseMessage(m.mes, true, scannedTags);
+            const { cleanText } = parseMessage(m.mes, true, scanState);
             const stripped = cleanText.replace(/__PCE_WIDGET_\d+__/g, '').trim();
             if (stripped) {
                 mdLines.push(`### **${sender}**\n\n${stripped}\n\n---\n`);
@@ -675,31 +888,22 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
         downloadFile(`${name2}_${dateStr}.md`, mdLines.join('\n'), 'text/markdown;charset=utf-8');
     }
 
-    function renderTagManagerList(containerSelector) {
+    function renderUnifiedRulesList(containerSelector) {
         const container = $(containerSelector);
         if (!container.length) return;
-        const tags = scanChatTags();
+        const { tags, displayScripts, ignoredScripts, presetCfg } = scanChatState();
+        const { name: activePresetName } = getActivePresetInfo();
         saveSettings();
 
-        if (tags.length === 0) {
-            container.html('<div style="opacity:0.6;font-size:12px;">当前会话未检测到特殊 XML 或 [伪XML] 标签</div>');
-            return;
-        }
+        const standaloneTags = tags.filter(t => !t.matchedRegex);
+        const userOnlyTags = standaloneTags.filter(t => t.isUserOnly);
+        const otherTags = standaloneTags.filter(t => !t.isUserOnly);
 
-        const topTags = tags.filter(t => t.isTopLevel);
-        const renderList = topTags.length ? topTags : tags;
-        const rows = [];
-        const visited = new Set();
+        const presetScripts = displayScripts.filter(s => s.scope === '预设');
+        const charAndGlobalScripts = displayScripts.filter(s => s.scope !== '预设');
 
-        const appendTagRow = (t, depth = 0) => {
-            if (visited.has(t.key)) return;
-            visited.add(t.key);
-
-            const curAction = settings.tagActions[t.key] || 'keep';
-            const regexHint = t.matchedRegex
-                ? `<span style="color:#409eff;font-size:11px;margin-left:4px;" title="关联正则: ${escapeHtml(t.matchedRegex.scriptName)}">[关联: ${escapeHtml(t.matchedRegex.scriptName)}]</span>`
-                : '';
-
+        const buildTagRowHtml = (t, depth = 0) => {
+            const curAction = getTagAction(t, presetCfg);
             let childHint = '';
             if (t.children && t.children.length > 0 && curAction !== 'unwrap') {
                 const childDisplays = t.children.map(c => c.display);
@@ -710,73 +914,166 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
             const indentStyle = depth > 0 ? `padding-left:${depth * 14}px;` : '';
             const prefixMark = depth > 0 ? '<span style="opacity:0.55;margin-right:3px;">↳</span>' : '';
 
-            rows.push(`
+            return `
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0;${indentStyle}border-bottom:1px dashed var(--SmartThemeBorderColor);">
                 <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;" title="${escapeHtml(t.display)}">
-                    ${prefixMark}<code>${escapeHtml(t.display)}</code> <span style="opacity:0.65;">(${t.count}次)</span>${regexHint}${childHint}
+                    ${prefixMark}<code>${escapeHtml(t.display)}</code> <span style="opacity:0.65;">(${t.count}次)</span>${childHint}
                 </div>
-                <select class="text_pole pce-tag-action-sel" data-key="${escapeHtml(t.key)}" style="width:auto;min-width:136px;padding:2px 6px;font-size:12px;margin:0;flex-shrink:0;">
+                <select class="text_pole pce-tag-action-sel" data-key="${escapeHtml(t.key)}" data-user-only="${t.isUserOnly ? '1' : '0'}" style="width:auto;min-width:136px;padding:2px 6px;font-size:12px;margin:0;flex-shrink:0;">
                     <option value="unwrap" ${curAction === 'unwrap' ? 'selected' : ''}>1. 仅去标签保留正文</option>
                     <option value="collapse" ${curAction === 'collapse' ? 'selected' : ''}>2. 折叠保留内容</option>
                     <option value="strip" ${curAction === 'strip' ? 'selected' : ''}>3. 彻底删除整块</option>
                     <option value="keep" ${curAction === 'keep' ? 'selected' : ''}>4. 保持原样</option>
                 </select>
-            </div>`);
-
-            if (curAction === 'unwrap' && t.children && t.children.length > 0) {
-                t.children.forEach(child => appendTagRow(child, depth + 1));
-            }
+            </div>`;
         };
 
-        renderList.forEach(t => appendTagRow(t, 0));
-        const html = rows.join('');
+        const buildTagTreeHtml = (tagList) => {
+            if (tagList.length === 0) return '';
+            const topTags = tagList.filter(t => t.isTopLevel);
+            const renderList = topTags.length ? topTags : tagList;
+            const rows = [];
+            const visited = new Set();
 
-        container.html(html);
+            const appendTagRow = (t, depth = 0) => {
+                if (visited.has(t.key)) return;
+                visited.add(t.key);
+                rows.push(buildTagRowHtml(t, depth));
+                const curAction = getTagAction(t, presetCfg);
+                if (curAction === 'unwrap' && t.children && t.children.length > 0) {
+                    t.children.forEach(child => {
+                        if (tagList.some(item => item.key === child.key)) {
+                            appendTagRow(child, depth + 1);
+                        }
+                    });
+                }
+            };
+
+            renderList.forEach(t => appendTagRow(t, 0));
+            return rows.join('');
+        };
+
+        const buildRuleRowHtml = (s, showScope = false) => {
+            const curAction = getRuleAction(s, presetCfg);
+            const scopeTag = showScope ? `<span style="opacity:0.75;font-size:11px;">[${s.scope}]</span>` : '';
+            const typeBadge = s.isBeautify
+                ? '<span style="color:#409eff;font-size:11px;">[美化]</span>'
+                : '<span style="color:#e6a23c;font-size:11px;">[清洗]</span>';
+            const tagBadge = s.matchedTags && s.matchedTags.length > 0
+                ? `<span style="opacity:0.75;font-size:11px;margin-left:4px;">(${escapeHtml(s.matchedTags.map(t => t.display).join(', '))})</span>`
+                : '';
+            const hitHint = s.hitCount > 0
+                ? `<span style="color:#67c23a;font-size:11px;margin-left:4px;">命中 ${s.hitCount} 次</span>`
+                : '<span style="opacity:0.45;font-size:11px;margin-left:4px;">当前会话未扫描到</span>';
+
+            const hasMatchedTags = s.matchedTags && s.matchedTags.length > 0;
+            const optionsHtml = s.isBeautify
+                ? `
+                    <option value="apply" ${curAction === 'apply' ? 'selected' : ''}>应用美化渲染</option>
+                    <option value="collapse" ${curAction === 'collapse' ? 'selected' : ''}>折叠原文内容</option>
+                    <option value="strip" ${curAction === 'strip' ? 'selected' : ''}>彻底删除整块</option>
+                    ${hasMatchedTags ? `<option value="unwrap" ${curAction === 'unwrap' ? 'selected' : ''}>仅去标签保留正文</option>` : ''}
+                    <option value="keep" ${curAction === 'keep' ? 'selected' : ''}>保持原样（跳过）</option>
+                  `
+                : `
+                    <option value="apply" ${curAction === 'apply' ? 'selected' : ''}>按正则剥离/折叠</option>
+                    <option value="strip" ${curAction === 'strip' ? 'selected' : ''}>彻底删除整块</option>
+                    ${hasMatchedTags ? `<option value="unwrap" ${curAction === 'unwrap' ? 'selected' : ''}>仅去标签保留正文</option>` : ''}
+                    <option value="keep" ${curAction === 'keep' ? 'selected' : ''}>保持原样（跳过）</option>
+                  `;
+
+            return `
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0;border-bottom:1px dashed var(--SmartThemeBorderColor);">
+                <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;" title="${escapeHtml(s.findRegex)}">
+                    ${scopeTag}${typeBadge} <span>${escapeHtml(s.scriptName || '未命名')}</span>${tagBadge}${hitHint}
+                </div>
+                <select class="text_pole pce-rule-action-sel" data-key="${escapeHtml(s.ruleKey)}" data-scope="${escapeHtml(s.scope)}" style="width:auto;min-width:136px;padding:2px 6px;font-size:12px;margin:0;flex-shrink:0;">
+                    ${optionsHtml}
+                </select>
+            </div>`;
+        };
+
+        const sortScriptsByHit = (arr) => [...arr].sort((a, b) => (b.hitCount > 0 ? 1 : 0) - (a.hitCount > 0 ? 1 : 0) || b.hitCount - a.hitCount);
+
+        const buildGroupHtml = (title, count, bodyHtml, openByDefault = true, badge = '') => {
+            if (!bodyHtml) return '';
+            return `
+            <details ${openByDefault ? 'open' : ''} style="margin-bottom:8px;border:1px solid var(--SmartThemeBorderColor);border-radius:4px;padding:4px 8px;">
+                <summary style="cursor:pointer;font-size:12px;font-weight:bold;user-select:none;padding:2px 0;">
+                    ${escapeHtml(title)} <span style="opacity:0.6;font-weight:normal;">(${count})</span>${badge}
+                </summary>
+                <div style="margin-top:4px;">${bodyHtml}</div>
+            </details>`;
+        };
+
+        const sections = [];
+
+        if (userOnlyTags.length > 0) {
+            sections.push(buildGroupHtml(
+                '用户输入专属标签（仅 User 消息）',
+                userOnlyTags.length,
+                buildTagTreeHtml(userOnlyTags),
+                true
+            ));
+        }
+
+        if (presetScripts.length > 0) {
+            const presetTitle = activePresetName ? `当前预设规则：${activePresetName}` : '当前预设规则';
+            const presetBody = sortScriptsByHit(presetScripts).map(s => buildRuleRowHtml(s, false)).join('');
+            const presetBadge = activePresetName ? '<span style="font-size:11px;font-weight:normal;color:#67c23a;margin-left:6px;">独立配置</span>' : '';
+            sections.push(buildGroupHtml(presetTitle, presetScripts.length, presetBody, true, presetBadge));
+        }
+
+        if (charAndGlobalScripts.length > 0) {
+            const cgBody = sortScriptsByHit(charAndGlobalScripts).map(s => buildRuleRowHtml(s, true)).join('');
+            sections.push(buildGroupHtml('角色卡 & 全局正则规则', charAndGlobalScripts.length, cgBody, true));
+        }
+
+        if (otherTags.length > 0) {
+            sections.push(buildGroupHtml(
+                '其它会话标签（未关联正则）',
+                otherTags.length,
+                buildTagTreeHtml(otherTags),
+                true
+            ));
+        }
+
+        if (ignoredScripts.length > 0) {
+            const ignoredNames = ignoredScripts.map(s => `[${s.scope}] ${s.scriptName || '未命名'}`).join('、');
+            sections.push(`
+            <details style="margin-top:4px;opacity:0.7;font-size:11px;">
+                <summary style="cursor:pointer;user-select:none;">已自动忽略 ${ignoredScripts.length} 条仅提示词/楼层深度限制正则（如不发送远端楼层）</summary>
+                <div style="padding:4px 8px;line-height:1.5;">${escapeHtml(ignoredNames)}</div>
+            </details>`);
+        }
+
+        if (sections.length === 0) {
+            container.html('<div style="opacity:0.6;font-size:12px;">当前会话未检测到特殊标签，也没有已启用的导出相关正则</div>');
+            return;
+        }
+
+        container.html(sections.join(''));
 
         container.find('.pce-tag-action-sel').on('change', function () {
             const key = $(this).data('key');
+            const isUserOnly = String($(this).data('user-only')) === '1';
             const val = $(this).val();
-            settings.tagActions[key] = val;
+            const curPresetCfg = syncPresetConfigs();
+            setTagAction(key, isUserOnly, val, curPresetCfg);
             saveSettings();
-            renderTagManagerList('#pce_panel_tag_list');
-            renderTagManagerList('#pce_popup_tag_list');
+            renderUnifiedRulesList('#pce_panel_rules_list');
+            renderUnifiedRulesList('#pce_popup_rules_list');
         });
-    }
 
-    function renderRegexCheckboxes(containerSelector) {
-        const container = $(containerSelector);
-        if (!container.length) return;
-        const scripts = getActiveRegexScripts();
-        if (scripts.length === 0) {
-            container.html('<div style="opacity:0.6;font-size:12px;">当前没有已启用的正则脚本</div>');
-            return;
-        }
-        const html = scripts.map(s => {
-            const scriptKey = s.id || `${s.scriptName}_${s.findRegex}`;
-            const checked = settings.selectedRegexIds.includes(scriptKey) ? 'checked' : '';
-            const isBeautify = /```html/i.test(s.replaceString || '');
-            const tagBadge = isBeautify
-                ? '<span style="color:#409eff;font-size:11px;">[美化]</span>'
-                : '<span style="color:#e6a23c;font-size:11px;">[清洗]</span>';
-            const preview = escapeHtml(s.findRegex.slice(0, 26)) + (s.findRegex.length > 26 ? '...' : '');
-            return `
-            <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;margin:4px 0;cursor:pointer;" title="${escapeHtml(s.findRegex)}">
-                <input type="checkbox" class="pce-regex-cb" data-id="${escapeHtml(scriptKey)}" ${checked}>
-                <span>[${s.scope}]${tagBadge} ${escapeHtml(s.scriptName || '未命名')} <code style="font-size:11px;opacity:0.65;">${preview}</code></span>
-            </label>`;
-        }).join('');
-        container.html(html);
-
-        container.find('.pce-regex-cb').on('change', function () {
-            const id = $(this).data('id');
-            if ($(this).is(':checked')) {
-                if (!settings.selectedRegexIds.includes(id)) settings.selectedRegexIds.push(id);
-            } else {
-                settings.selectedRegexIds = settings.selectedRegexIds.filter(item => item !== id);
-            }
+        container.find('.pce-rule-action-sel').on('change', function () {
+            const key = $(this).data('key');
+            const scope = $(this).data('scope');
+            const val = $(this).val();
+            const curPresetCfg = syncPresetConfigs();
+            setRuleAction({ ruleKey: key, scope }, val, curPresetCfg);
             saveSettings();
-            renderRegexCheckboxes('#pce_panel_regex_list');
-            renderRegexCheckboxes('#pce_popup_regex_list');
+            renderUnifiedRulesList('#pce_panel_rules_list');
+            renderUnifiedRulesList('#pce_popup_rules_list');
         });
     }
 
@@ -902,19 +1199,12 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
                 <option value="strip" ${settings.htmlWidgetMode === 'strip' ? 'selected' : ''}>2. 直接筛选掉（纯享小说文字版）</option>
             </select>
         </div>
-        <div style="margin-bottom:10px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-                <span style="font-weight:bold;">2. 会话标签扫描与独立策略（&lt;tag&gt; / [TAG]）</span>
-                <button id="${prefix}_scan_tags" class="menu_button" style="padding:2px 8px;font-size:12px;white-space:nowrap;flex-shrink:0;">扫描标签</button>
-            </div>
-            <div id="${prefix}_tag_list" style="max-height:170px;overflow-y:auto;border:1px solid var(--SmartThemeBorderColor);padding:6px;border-radius:4px;"></div>
-        </div>
         <div style="margin-bottom:12px;">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-                <span style="font-weight:bold;">3. 同步应用当前启用的 Regex 规则</span>
-                <button id="${prefix}_refresh_regex" class="menu_button" style="padding:2px 8px;font-size:12px;white-space:nowrap;flex-shrink:0;">刷新正则</button>
+                <span style="font-weight:bold;">2. 会话内容过滤与美化规则（按来源分组）</span>
+                <button id="${prefix}_scan_rules" class="menu_button" style="padding:2px 8px;font-size:12px;white-space:nowrap;flex-shrink:0;">扫描 / 刷新</button>
             </div>
-            <div id="${prefix}_regex_list" style="max-height:140px;overflow-y:auto;border:1px solid var(--SmartThemeBorderColor);padding:6px;border-radius:4px;"></div>
+            <div id="${prefix}_rules_list" style="max-height:280px;overflow-y:auto;border:1px solid var(--SmartThemeBorderColor);padding:6px;border-radius:4px;"></div>
         </div>`;
     }
 
@@ -926,16 +1216,11 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
             $(`#${other}_widget_mode`).val(settings.htmlWidgetMode);
         });
 
-        $(`#${prefix}_scan_tags`).on('click', () => {
-            renderTagManagerList(`#${prefix}_tag_list`);
+        $(`#${prefix}_scan_rules`).on('click', () => {
+            renderUnifiedRulesList(`#${prefix}_rules_list`);
         });
 
-        $(`#${prefix}_refresh_regex`).on('click', () => {
-            renderRegexCheckboxes(`#${prefix}_regex_list`);
-        });
-
-        renderTagManagerList(`#${prefix}_tag_list`);
-        renderRegexCheckboxes(`#${prefix}_regex_list`);
+        renderUnifiedRulesList(`#${prefix}_rules_list`);
     }
 
     function showExportDialog() {
