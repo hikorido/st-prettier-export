@@ -34,6 +34,18 @@ jQuery(async () => {
             .replace(/"/g, '&quot;');
     }
 
+    function compareVersions(v1, v2) {
+        const a = String(v1).replace(/^v/i, '').split('.').map(Number);
+        const b = String(v2).replace(/^v/i, '').split('.').map(Number);
+        for (let i = 0; i < Math.max(a.length, b.length); i++) {
+            const numA = a[i] || 0;
+            const numB = b[i] || 0;
+            if (numA > numB) return 1;
+            if (numA < numB) return -1;
+        }
+        return 0;
+    }
+
     function getActiveRegexScripts() {
         const ctx = SillyTavern.getContext();
         const globalScripts = Array.isArray(ctx.extensionSettings?.regex) ? ctx.extensionSettings.regex : [];
@@ -41,45 +53,69 @@ jQuery(async () => {
         const charScripts = (charId !== undefined && ctx.characters?.[charId]?.data?.extensions?.regex_scripts)
             ? ctx.characters[charId].data.extensions.regex_scripts
             : [];
-
         const presetScripts = Array.isArray(ctx.extensionSettings?.preset_regex) ? ctx.extensionSettings.preset_regex : [];
 
-        const disabledIdsFromDom = new Set();
-        $('#saved_regex_scripts .regex_script_item, #saved_scoped_scripts .regex_script_item, [id^="regex_"] .regex_script_item').each(function () {
+        const disabledIds = new Set();
+        const enabledIds = new Set();
+
+        $('.regex_script_item').each(function () {
             const $item = $(this);
             const id = $item.attr('id') || $item.data('id');
             if (!id) return;
 
-            const isItemOff = $item.hasClass('disabled')
-                || $item.find('.regex_script_name').css('text-decoration-line') === 'line-through'
-                || $item.find('input[type="checkbox"].disable_regex').is(':checked');
+            const $toggle = $item.find('input[type="checkbox"]').first();
+            const isStrike = $item.find('.regex_script_name').css('text-decoration-line') === 'line-through';
+            let itemEnabled = true;
 
-            const $group = $item.closest('.regex-group, .regex_group, [data-group]');
-            let isGroupOff = false;
-            if ($group.length) {
-                const $groupToggle = $group.find('> .regex-group-header input[type="checkbox"], > .inline-drawer-toggle input[type="checkbox"]').first();
-                if ($groupToggle.length && !$groupToggle.is(':checked')) {
-                    isGroupOff = true;
-                }
-                if ($group.hasClass('disabled') || $group.attr('data-disabled') === 'true') {
-                    isGroupOff = true;
+            if ($item.hasClass('disabled') || isStrike) {
+                itemEnabled = false;
+            } else if ($toggle.length) {
+                if ($toggle.hasClass('disable_regex')) {
+                    itemEnabled = !$toggle.is(':checked');
+                } else {
+                    itemEnabled = $toggle.is(':checked');
                 }
             }
 
-            if (isItemOff || isGroupOff) {
-                disabledIdsFromDom.add(String(id));
+            const $group = $item.parent().closest('[class*="group"], .inline-drawer');
+            if ($group.length) {
+                const $gToggle = $group.children().first().find('input[type="checkbox"]').first();
+                if ($gToggle.length && !$gToggle.is(':checked')) {
+                    itemEnabled = false;
+                }
+            }
+
+            if (itemEnabled) {
+                enabledIds.add(String(id));
+            } else {
+                disabledIds.add(String(id));
             }
         });
 
-        const disabledGroups = new Set();
-        const groupMap = ctx.extensionSettings?.regex_groups || ctx.extensionSettings?.regexGroups || {};
-        if (groupMap && typeof groupMap === 'object') {
-            Object.entries(groupMap).forEach(([gId, gVal]) => {
-                if (gVal && (gVal.disabled === true || gVal.enabled === false)) {
-                    disabledGroups.add(String(gId));
-                }
-            });
-        }
+        const groupStateMap = new Map();
+        const possibleGroupStores = [
+            ctx.extensionSettings?.regex_groups,
+            ctx.extensionSettings?.regexGroups,
+            ctx.extensionSettings?.['regex-groups'],
+            ctx.extensionSettings?.st_regex_groups
+        ];
+        possibleGroupStores.forEach(store => {
+            if (Array.isArray(store)) {
+                store.forEach(g => {
+                    if (g && g.id !== undefined) {
+                        groupStateMap.set(String(g.id), g.enabled !== false && g.disabled !== true);
+                    }
+                });
+            } else if (store && typeof store === 'object') {
+                Object.entries(store).forEach(([k, v]) => {
+                    if (v && typeof v === 'object') {
+                        groupStateMap.set(String(k), v.enabled !== false && v.disabled !== true);
+                    } else if (typeof v === 'boolean') {
+                        groupStateMap.set(String(k), v);
+                    }
+                });
+            }
+        });
 
         const all = [
             ...globalScripts.map(s => ({ ...s, scope: '全局' })),
@@ -90,9 +126,12 @@ jQuery(async () => {
         return all.filter(s => {
             if (!s || !s.findRegex) return false;
             if (s.disabled === true) return false;
-            if (s.id && disabledIdsFromDom.has(String(s.id))) return false;
-            if (s.groupId && disabledGroups.has(String(s.groupId))) return false;
-            if (s.group && disabledGroups.has(String(s.group))) return false;
+            const sid = String(s.id || '');
+            if (sid && disabledIds.has(sid)) return false;
+            const gid = s.groupId ?? s.group;
+            if (gid !== undefined && gid !== null && groupStateMap.has(String(gid))) {
+                if (groupStateMap.get(String(gid)) === false) return false;
+            }
             return true;
         });
     }
@@ -407,12 +446,15 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
             }
 
             const repoPath = match[1].replace(/\.git$/, '');
-            const remoteRes = await fetch(`https://raw.githubusercontent.com/${repoPath}/main/manifest.json?t=${Date.now()}`);
-            if (!remoteRes.ok) throw new Error('无法访问远端 manifest');
-            const remoteManifest = await remoteRes.json();
+            const apiRes = await fetch(`https://api.github.com/repos/${repoPath}/contents/manifest.json?t=${Date.now()}`, {
+                headers: { 'Accept': 'application/vnd.github.v3+json' }
+            });
+            if (!apiRes.ok) throw new Error('无法访问 GitHub API');
+            const apiData = await apiRes.json();
+            const remoteManifest = JSON.parse(atob(apiData.content.replace(/\s/g, '')));
             const remoteVer = remoteManifest.version || '0.0.0';
 
-            if (remoteVer !== localVer) {
+            if (compareVersions(remoteVer, localVer) > 0) {
                 statusEl.html(`<span style="color:#e6a23c;">发现新版本：v${remoteVer}（当前 v${localVer}）</span>`);
                 $('#pce_update_now_btn').show();
             } else {
@@ -478,7 +520,7 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
         <div style="margin-bottom:10px;">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
                 <span style="font-weight:bold;">3. 同步应用当前启用的 Regex 规则</span>
-                <button id="${prefix}_refresh_regex" class="menu_button" style="padding:2px 8px;font-size:12px;">刷新列表</button>
+                <button id="${prefix}_refresh_regex" class="menu_button" style="padding:2px 8px;font-size:12px;white-space:nowrap;flex-shrink:0;">刷新列表</button>
             </div>
             <div id="${prefix}_regex_list" style="max-height:150px;overflow-y:auto;border:1px solid var(--SmartThemeBorderColor);padding:6px;border-radius:4px;"></div>
         </div>
@@ -546,11 +588,11 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
                     <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
                 </div>
                 <div class="inline-drawer-content" style="padding:10px 4px;">
-                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;padding:6px 8px;border:1px solid var(--SmartThemeBorderColor);border-radius:4px;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;padding:6px 8px;border:1px solid var(--SmartThemeBorderColor);border-radius:4px;">
                         <span id="pce_version_status" style="font-size:12px;">版本状态未检测</span>
-                        <div style="display:flex;gap:6px;">
-                            <button id="pce_check_ver_btn" class="menu_button" style="padding:2px 8px;font-size:12px;">检查更新</button>
-                            <button id="pce_update_now_btn" class="menu_button" style="padding:2px 8px;font-size:12px;display:none;">立即更新</button>
+                        <div style="display:flex;gap:6px;flex-shrink:0;">
+                            <button id="pce_check_ver_btn" class="menu_button" style="padding:2px 8px;font-size:12px;white-space:nowrap;">检查更新</button>
+                            <button id="pce_update_now_btn" class="menu_button" style="padding:2px 8px;font-size:12px;white-space:nowrap;display:none;">立即更新</button>
                         </div>
                     </div>
 
