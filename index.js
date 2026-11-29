@@ -99,14 +99,14 @@ jQuery(async () => {
 
         const disabledIds = new Set();
         $('.regex_script_item').each(function () {
-            const $item =$(this);
-            const id = $item.attr('id') \vert{}\vert{}$item.data('id');
+            const $item = $(this);
+            const id = $item.attr('id') || $item.data('id');
             if (!id) return;
-            const $toggle =$item.find('input[type="checkbox"]').first();
+            const $toggle = $item.find('input[type="checkbox"]').first();
             const isStrike = $item.find('.regex_script_name').css('text-decoration-line') === 'line-through';
             let itemEnabled = true;
 
-            if ($item.hasClass('disabled') \vert{}\vert{} isStrike) { itemEnabled = false; } else if ($toggle.length) {
+            if ($item.hasClass('disabled') || isStrike) { itemEnabled = false; } else if ($toggle.length) {
                 if ($toggle.hasClass('disable_regex')) {
                     itemEnabled = !$toggle.is(':checked');
                 } else {

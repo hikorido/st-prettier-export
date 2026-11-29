@@ -27,4 +27,4 @@ jobs:
             console.log("manifest.json 校验通过:", m.display_name, m.version);
           '
       - name: Check index.js syntax
-        run: node --check index.js
+        run: node --input-type=module --check < index.js
