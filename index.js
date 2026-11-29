@@ -895,10 +895,11 @@ jQuery(async () => {
             }).filter(Boolean).join('\n');
 
             if (msgsHtml) {
+                const turnLabel = layer.isOpening ? '开场白' : `第 ${layer.layerNum} 层`;
                 renderedTurns.push({
                     layerNum: layer.layerNum,
                     isOpening: layer.isOpening,
-                    html: `<section class="turn" id="layer-${layer.layerNum}">${msgsHtml}</section>`
+                    html: `<section class="turn" id="layer-${layer.layerNum}"><div class="turn-divider"><span>${escapeHtml(turnLabel)}</span></div>${msgsHtml}</section>`
                 });
             }
         });
@@ -964,7 +965,9 @@ header { border-bottom: 1px solid var(--text); padding-bottom: 16px; margin-bott
 header h1 { margin: 0 0 6px; font-size: 24px; font-weight: normal; }
 .meta { font-size: 12px; color: var(--muted); font-family: sans-serif; }
 .turn { scroll-margin-top: 56px; }
-.turn + .turn { border-top: 1px solid var(--border); padding-top: 28px; margin-top: 28px; }
+.turn + .turn { margin-top: 28px; }
+.turn-divider { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; color: var(--muted); font-size: 11px; font-family: sans-serif; letter-spacing: 0.08em; }
+.turn-divider::before, .turn-divider::after { content: ""; flex: 1; height: 1px; background: var(--border); }
 .msg { margin-bottom: 24px; }
 .msg:last-child { margin-bottom: 0; }
 .role { font-size: 12px; letter-spacing: 0.08em; color: var(--muted); margin-bottom: 8px; font-family: sans-serif; font-weight: 600; }
