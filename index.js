@@ -34,18 +34,6 @@ jQuery(async () => {
             .replace(/"/g, '&quot;');
     }
 
-    function compareVersions(v1, v2) {
-        const a = String(v1).replace(/^v/i, '').split('.').map(Number);
-        const b = String(v2).replace(/^v/i, '').split('.').map(Number);
-        for (let i = 0; i < Math.max(a.length, b.length); i++) {
-            const numA = a[i] || 0;
-            const numB = b[i] || 0;
-            if (numA > numB) return 1;
-            if (numA < numB) return -1;
-        }
-        return 0;
-    }
-
     function getPresetRegexScripts(ctx) {
         const collected = [];
         const seen = new Set();
@@ -464,37 +452,33 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
 
     async function checkRemoteVersion() {
         const statusEl = $('#pce_version_status');
-        statusEl.text('正在检查远端仓库...');
+        statusEl.text('正在检查远端 Git 提交...');
         try {
             const localRes = await fetch(`/scripts/extensions/${EXT_PATH}/manifest.json?t=${Date.now()}`);
             const localManifest = await localRes.json();
             const localVer = localManifest.version || '0.0.0';
-            const repoUrl = localManifest.homePage || '';
-            const match = repoUrl.match(/github\.com\/([^\/]+\/[^\/]+)/);
 
-            if (!match) {
-                statusEl.text(`本地 v${localVer}`);
-                return;
-            }
-
-            const repoPath = match[1].replace(/\.git$/, '');
-            const apiRes = await fetch(`https://api.github.com/repos/${repoPath}/contents/manifest.json?t=${Date.now()}`, {
-                headers: { 'Accept': 'application/vnd.github.v3+json' }
+            const verRes = await fetch('/api/extensions/version', {
+                method: 'POST',
+                headers: SillyTavern.getContext().getRequestHeaders(),
+                body: JSON.stringify({ extensionName: EXT_PATH, global: false })
             });
-            if (!apiRes.ok) throw new Error('无法访问 GitHub API');
-            const apiData = await apiRes.json();
-            const remoteManifest = JSON.parse(atob(apiData.content.replace(/\s/g, '')));
-            const remoteVer = remoteManifest.version || '0.0.0';
 
-            if (compareVersions(remoteVer, localVer) > 0) {
-                statusEl.html(`<span style="color:#e6a23c;">发现新版本：v${remoteVer}（当前 v${localVer}）</span>`);
+            if (!verRes.ok) throw new Error(await verRes.text());
+            const verData = await verRes.json();
+
+            const shortCurrent = verData.currentCommitHash ? verData.currentCommitHash.slice(0, 7) : '';
+            const shortLatest = verData.latestCommitHash ? verData.latestCommitHash.slice(0, 7) : '';
+
+            if (verData.isUpToDate === false || (shortCurrent && shortLatest && shortCurrent !== shortLatest)) {
+                statusEl.html(`<span style="color:#e6a23c;">发现远端更新 (${shortCurrent} → ${shortLatest})</span>`);
                 $('#pce_update_now_btn').show();
             } else {
-                statusEl.html(`<span style="color:#67c23a;">已是最新版本 (v${localVer})</span>`);
+                statusEl.html(`<span style="color:#67c23a;">已是最新 (v${localVer} · ${shortCurrent})</span>`);
                 $('#pce_update_now_btn').hide();
             }
         } catch (err) {
-            statusEl.text('版本检查失败，请检查网络连接');
+            statusEl.text('检查更新失败，请确认扩展是通过 Git 克隆安装的');
         }
     }
 
