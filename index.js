@@ -1068,25 +1068,40 @@ jQuery(async () => {
         return { selectedLayers, fromLayer, toLayer, includeUser };
     }
 
-    function getLayerPreviewText(layer, maxLen = 40) {
-        const msgs = layer?.messages || [];
-        if (!msgs.length) return '(空)';
-        const aiMsg = msgs.find(m => !m.is_user && String(m.mes || '').trim());
-        const target = aiMsg || msgs[0];
-        const raw = String(target?.mes || '')
+    function extractCleanPreviewString(rawMes, scanState) {
+        const text = String(rawMes || '');
+        if (!text.trim()) return '';
+        const { cleanText } = scanState ? parseMessage(text, true, scanState) : { cleanText: text };
+        return String(cleanText || '')
+            .replace(/__PCE_WIDGET_\d+__/g, ' ')
             .replace(/<!--[\s\S]*?-->/g, ' ')
-            .replace(/<(think|thinking|thought|analysis|style|script)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
-            .replace(/```[\s\S]*?```/g, ' [代码块] ')
             .replace(/<[^>]+>/g, ' ')
             .replace(/[*_~`#>]+/g, ' ')
             .replace(/\s+/g, ' ')
             .trim();
-        if (!raw) return '(仅标签/代码块)';
-        return raw.length > maxLen ? `${raw.slice(0, maxLen)}…` : raw;
     }
 
-    function getLayerSearchText(layer) {
-        const body = (layer?.messages || []).map(m => `${m.name || ''} ${m.mes || ''}`).join('\n').toLowerCase();
+    function getLayerPreviewText(layer, scanState = null, maxLen = 44) {
+        const msgs = layer?.messages || [];
+        if (!msgs.length) return '(空)';
+        const ordered = [
+            ...msgs.filter(m => !m.is_user),
+            ...msgs.filter(m => m.is_user)
+        ];
+        for (const m of ordered) {
+            const cleaned = extractCleanPreviewString(m?.mes, scanState);
+            if (cleaned) {
+                return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen)}…` : cleaned;
+            }
+        }
+        return '(仅折叠/美化组件)';
+    }
+
+    function getLayerSearchText(layer, scanState = null) {
+        const body = (layer?.messages || [])
+            .map(m => `${m.name || ''} ${extractCleanPreviewString(m?.mes, scanState)}`)
+            .join('\n')
+            .toLowerCase();
         return `${layer.label} #${layer.layerNum} ${body}`;
     }
 
@@ -1532,10 +1547,12 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
         downloadFile(`${name2}_${dateStr}.md`, mdLines.join('\n'), 'text/markdown;charset=utf-8');
     }
 
-    function renderLayerPickerList(prefix, layerInfo, selectedSet) {
+    function renderLayerPickerList(prefix, scanState, selectedSet) {
+        const $picker = $(`#${prefix}_layer_picker`);
+        if ($picker.length && !$picker.prop('open')) return;
         const $list = $(`#${prefix}_layer_list`);
         if (!$list.length) return;
-        const layers = layerInfo.layers || [];
+        const layers = scanState?.layerInfo?.layers || [];
         if (!layers.length) {
             $list.html('<div style="padding:8px;opacity:0.65;font-size:14px;text-align:center;">暂无可选楼层</div>');
             return;
@@ -1544,12 +1561,12 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
         const keyword = String($(`#${prefix}_layer_search`).val() || '').trim().toLowerCase();
         const rowsHtml = layers.map(layer => {
             if (keyword) {
-                const searchText = getLayerSearchText(layer);
+                const searchText = getLayerSearchText(layer, scanState);
                 if (!searchText.includes(keyword)) return '';
             }
             const checked = selectedSet.has(layer.layerNum);
             const badgeText = layer.isOpening ? '开场白' : `#${layer.layerNum}`;
-            const preview = getLayerPreviewText(layer, 44);
+            const preview = getLayerPreviewText(layer, scanState, 44);
             return `
             <label class="pce-layer-row${checked ? ' is-selected' : ''}" data-layer-num="${layer.layerNum}">
                 <input type="checkbox" class="pce-layer-cb" data-layer-num="${layer.layerNum}" ${checked ? 'checked' : ''}>
@@ -1561,7 +1578,8 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
         $list.html(rowsHtml || '<div style="padding:8px;opacity:0.65;font-size:14px;text-align:center;">没有匹配的楼层</div>');
     }
 
-    function syncLayerInputsUI(layerInfo) {
+    function syncLayerInputsUI(layerInfo, scanState = null) {
+        const resolvedScanState = scanState || scanChatState();
         const range = syncExportRangeWithChat(layerInfo);
         const { hasOpening, minLayer, maxLayer, layers } = layerInfo;
         const totalLayers = layers.length;
@@ -1601,17 +1619,18 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
             if ($noOpenBtn.length) {
                 $noOpenBtn.prop('disabled', !hasOpening || maxLayer <= 0);
             }
-            renderLayerPickerList(prefix, layerInfo, range.selectedLayerNums);
+            renderLayerPickerList(prefix, resolvedScanState, range.selectedLayerNums);
         });
     }
 
     function renderUnifiedRulesList(containerSelector) {
         const container = $(containerSelector);
         if (!container.length) return;
-        const { tags, displayScripts, ignoredScripts, presetCfg, layerInfo } = scanChatState();
+        const scanState = scanChatState();
+        const { tags, displayScripts, ignoredScripts, presetCfg, layerInfo } = scanState;
         const { name: activePresetName } = getActivePresetInfo();
         saveSettings();
-        syncLayerInputsUI(layerInfo);
+        syncLayerInputsUI(layerInfo, scanState);
 
         const standaloneTags = tags.filter(t => !t.matchedRegex);
         const userOnlyTags = standaloneTags.filter(t => t.isUserOnly && t.type !== 'raw_html');
@@ -2176,9 +2195,17 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
         $(`#${prefix}_range_recent_20`).on('click', () => selectRecentLayers(20));
 
         $(`#${prefix}_layer_search`).on('input', () => {
-            const { layerInfo } = scanChatState();
-            const range = syncExportRangeWithChat(layerInfo);
-            renderLayerPickerList(prefix, layerInfo, range.selectedLayerNums);
+            const scanState = scanChatState();
+            const range = syncExportRangeWithChat(scanState.layerInfo);
+            renderLayerPickerList(prefix, scanState, range.selectedLayerNums);
+        });
+
+        $(`#${prefix}_layer_picker`).on('toggle', function () {
+            if ($(this).prop('open')) {
+                const scanState = scanChatState();
+                const range = syncExportRangeWithChat(scanState.layerInfo);
+                renderLayerPickerList(prefix, scanState, range.selectedLayerNums);
+            }
         });
 
         $(`#${prefix}_layer_sel_all`).on('click', () => {
