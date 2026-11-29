@@ -2293,7 +2293,8 @@ body { margin: 0; background: var(--bg); color: var(--text); font-family: ${body
 .toolbar-dropdown button { width: 100%; text-align: left; background: transparent; color: var(--text); border: 1px solid var(--border); border-radius: 5px; padding: 6px 10px; font-size: 12px; cursor: pointer; font-family: sans-serif; display: flex; justify-content: space-between; align-items: center; }
 .toolbar-dropdown button:hover { background: var(--user-bg); }
 .toolbar-dropdown button.is-active { background: var(--user-bg); border-color: var(--accent, var(--text)); font-weight: 600; }
-.toolbar-dropdown button.is-active::after { content: "✓"; font-size: 11px; }
+.toolbar-dropdown button::after { content: ""; width: 14px; height: 14px; border: 1px solid var(--border); border-radius: 3px; display: inline-flex; align-items: center; justify-content: center; font-size: 10px; line-height: 1; flex-shrink: 0; }
+.toolbar-dropdown button.is-active::after { content: "✓"; background: var(--accent, var(--text)); color: var(--bg); border-color: var(--accent, var(--text)); }
 .toolbar-theme-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 6px 2px; font-size: 12px; color: var(--muted); }
 .toolbar-select { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 5px; padding: 4px 8px; font-size: 12px; cursor: pointer; font-family: sans-serif; flex: 1; min-width: 0; }
 .container { max-width: 680px; margin: 0 auto; padding: 56px 20px 80px; }
@@ -2310,7 +2311,7 @@ header h1 { margin: 0 0 6px; font-size: 24px; font-weight: normal; }
 .msg:last-child { margin-bottom: 0; }
 .role { display: flex; align-items: center; gap: 8px; font-size: 12px; letter-spacing: 0.08em; color: var(--muted); margin-bottom: 8px; font-family: sans-serif; font-weight: 600; }
 .role-avatar { width: 26px; height: 26px; border-radius: 50%; object-fit: cover; border: 1px solid var(--border); flex-shrink: 0; }
-.msg.user { background: var(--user-bg); padding: 16px 20px; border-left: 2px solid var(--accent, var(--text)); border-radius: 5px; }
+.msg.user { background: var(--user-bg); padding: 16px 20px; border-radius: 5px; }
 .content p { margin: 0 0 1em; }
 .content p:last-child { margin-bottom: 0; }
 .content em { color: var(--em, inherit); }
@@ -2331,7 +2332,7 @@ body.hide-widgets .widget-box { display: none; }
 <div class="toolbar" id="pce-toolbar">
     <button type="button" class="toolbar-menu-btn" aria-label="打开阅读菜单" onclick="document.getElementById('pce-toolbar').classList.toggle('open')"><span></span><span></span><span></span></button>
     <div class="toolbar-dropdown">
-        <button type="button" onclick="document.body.classList.toggle('hide-widgets'); this.classList.toggle('is-active');">隐藏美化卡</button>
+        <button type="button" onclick="document.body.classList.toggle('hide-widgets'); this.classList.toggle('is-active');">隐藏美化</button>
         ${includeUser ? '<button type="button" onclick="document.body.classList.toggle(\'hide-user\'); this.classList.toggle(\'is-active\');">仅看角色</button>' : ''}
         <label class="toolbar-theme-row">
             <span>配色</span>
