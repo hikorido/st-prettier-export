@@ -46,6 +46,39 @@ jQuery(async () => {
         return 0;
     }
 
+    function getPresetRegexScripts(ctx) {
+        const collected = [];
+        const seen = new Set();
+
+        const pushUnique = (arr) => {
+            if (!Array.isArray(arr)) return;
+            arr.forEach(s => {
+                if (s && s.findRegex) {
+                    const key = s.id || `${s.scriptName}_${s.findRegex}`;
+                    if (!seen.has(key)) {
+                        seen.add(key);
+                        collected.push(s);
+                    }
+                }
+            });
+        };
+
+        pushUnique(ctx.chatCompletionSettings?.preset_regex);
+        pushUnique(ctx.chatCompletionSettings?.regex_scripts);
+        pushUnique(ctx.chatCompletionSettings?.extensions?.regex_scripts);
+        pushUnique(ctx.extensionSettings?.preset_regex);
+
+        const activePresetName = ctx.chatCompletionSettings?.preset_settings_openai;
+        const presets = ctx.chatCompletionSettings?.presets;
+        if (activePresetName && presets && presets[activePresetName]) {
+            pushUnique(presets[activePresetName].preset_regex);
+            pushUnique(presets[activePresetName].regex_scripts);
+            pushUnique(presets[activePresetName].extensions?.regex_scripts);
+        }
+
+        return collected;
+    }
+
     function getActiveRegexScripts() {
         const ctx = SillyTavern.getContext();
         const globalScripts = Array.isArray(ctx.extensionSettings?.regex) ? ctx.extensionSettings.regex : [];
@@ -53,10 +86,9 @@ jQuery(async () => {
         const charScripts = (charId !== undefined && ctx.characters?.[charId]?.data?.extensions?.regex_scripts)
             ? ctx.characters[charId].data.extensions.regex_scripts
             : [];
-        const presetScripts = Array.isArray(ctx.extensionSettings?.preset_regex) ? ctx.extensionSettings.preset_regex : [];
+        const presetScripts = getPresetRegexScripts(ctx);
 
         const disabledIds = new Set();
-        const enabledIds = new Set();
 
         $('.regex_script_item').each(function () {
             const $item = $(this);
@@ -85,9 +117,7 @@ jQuery(async () => {
                 }
             }
 
-            if (itemEnabled) {
-                enabledIds.add(String(id));
-            } else {
+            if (!itemEnabled) {
                 disabledIds.add(String(id));
             }
         });
@@ -118,9 +148,9 @@ jQuery(async () => {
         });
 
         const all = [
-            ...globalScripts.map(s => ({ ...s, scope: '全局' })),
             ...presetScripts.map(s => ({ ...s, scope: '预设' })),
-            ...charScripts.map(s => ({ ...s, scope: '角色' }))
+            ...charScripts.map(s => ({ ...s, scope: '角色' })),
+            ...globalScripts.map(s => ({ ...s, scope: '全局' }))
         ];
 
         return all.filter(s => {
@@ -165,7 +195,8 @@ jQuery(async () => {
 
         const activeScripts = getActiveRegexScripts();
         activeScripts.forEach(script => {
-            if (settings.selectedRegexIds.includes(script.id)) {
+            const scriptKey = script.id || `${script.scriptName}_${script.findRegex}`;
+            if (settings.selectedRegexIds.includes(scriptKey)) {
                 try {
                     const regex = parseRegexString(script.findRegex);
                     const replaceStr = script.replaceString || '';
@@ -403,7 +434,8 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
             return;
         }
         const html = scripts.map(s => {
-            const checked = settings.selectedRegexIds.includes(s.id) ? 'checked' : '';
+            const scriptKey = s.id || `${s.scriptName}_${s.findRegex}`;
+            const checked = settings.selectedRegexIds.includes(scriptKey) ? 'checked' : '';
             const isBeautify = /```html/i.test(s.replaceString || '');
             const tagBadge = isBeautify
                 ? '<span style="color:#409eff;font-size:11px;">[美化]</span>'
@@ -411,7 +443,7 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
             const preview = escapeHtml(s.findRegex.slice(0, 28)) + (s.findRegex.length > 28 ? '...' : '');
             return `
             <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;margin:4px 0;cursor:pointer;" title="${escapeHtml(s.findRegex)}">
-                <input type="checkbox" class="pce-regex-cb" data-id="${escapeHtml(s.id)}" ${checked}>
+                <input type="checkbox" class="pce-regex-cb" data-id="${escapeHtml(scriptKey)}" ${checked}>
                 <span>[${s.scope}]${tagBadge} ${escapeHtml(s.scriptName || '未命名')} <code style="font-size:11px;opacity:0.65;">${preview}</code></span>
             </label>`;
         }).join('');
