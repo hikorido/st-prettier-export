@@ -1537,7 +1537,7 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
         if (!$list.length) return;
         const layers = layerInfo.layers || [];
         if (!layers.length) {
-            $list.html('<div style="padding:8px;opacity:0.65;font-size:12px;text-align:center;">暂无可选楼层</div>');
+            $list.html('<div style="padding:8px;opacity:0.65;font-size:14px;text-align:center;">暂无可选楼层</div>');
             return;
         }
 
@@ -1558,7 +1558,7 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
             </label>`;
         }).filter(Boolean).join('');
 
-        $list.html(rowsHtml || '<div style="padding:8px;opacity:0.65;font-size:12px;text-align:center;">没有匹配的楼层</div>');
+        $list.html(rowsHtml || '<div style="padding:8px;opacity:0.65;font-size:14px;text-align:center;">没有匹配的楼层</div>');
     }
 
     function syncLayerInputsUI(layerInfo) {
@@ -1626,7 +1626,7 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
             if (t.children && t.children.length > 0 && curAction !== 'unwrap') {
                 const childDisplays = t.children.map(c => c.display);
                 const preview = childDisplays.slice(0, 2).join(', ') + (childDisplays.length > 2 ? ` 等${childDisplays.length}项` : '');
-                childHint = `<span style="opacity:0.55;font-size:11px;margin-left:6px;" title="内部包含: ${escapeHtml(childDisplays.join(', '))}">含 ${escapeHtml(preview)}</span>`;
+                childHint = `<span style="opacity:0.55;font-size:13px;margin-left:6px;" title="内部包含: ${escapeHtml(childDisplays.join(', '))}">含 ${escapeHtml(preview)}</span>`;
             }
 
             const indentStyle = depth > 0 ? `padding-left:${depth * 14}px;` : '';
@@ -1648,10 +1648,10 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
 
             return `
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:5px 0;${indentStyle}border-bottom:1px dashed var(--SmartThemeBorderColor);">
-                <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;" title="${escapeHtml(t.display)}">
-                    ${prefixMark}<code>${escapeHtml(t.display)}</code> <span style="opacity:0.65;font-size:12px;">(${t.count}次)</span>${childHint}
+                <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:15px;" title="${escapeHtml(t.display)}">
+                    ${prefixMark}<code>${escapeHtml(t.display)}</code> <span style="opacity:0.65;font-size:14px;">(${t.count}次)</span>${childHint}
                 </div>
-                <select class="text_pole pce-tag-action-sel" data-key="${escapeHtml(t.key)}" data-user-only="${t.isUserOnly ? '1' : '0'}" style="width:auto;min-width:142px;padding:3px 6px;font-size:13px;margin:0;flex-shrink:0;">
+                <select class="text_pole pce-tag-action-sel" data-key="${escapeHtml(t.key)}" data-user-only="${t.isUserOnly ? '1' : '0'}" style="width:auto;min-width:142px;padding:3px 6px;font-size:15px;margin:0;flex-shrink:0;">
                     ${optionsHtml}
                 </select>
             </div>`;
@@ -1684,19 +1684,19 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
 
         const buildRuleRowHtml = (s, showScope = false) => {
             const curAction = getRuleAction(s, presetCfg);
-            const scopeTag = showScope ? `<span style="opacity:0.75;font-size:11px;">[${s.scope}]</span>` : '';
+            const scopeTag = showScope ? `<span style="opacity:0.75;font-size:13px;">[${s.scope}]</span>` : '';
             const typeBadge = s.isBeautify
-                ? '<span style="color:#409eff;font-size:11px;">[美化]</span>'
-                : '<span style="color:#e6a23c;font-size:11px;">[清洗]</span>';
+                ? '<span style="color:#409eff;font-size:13px;">[美化]</span>'
+                : '<span style="color:#e6a23c;font-size:13px;">[清洗]</span>';
             const depthBadge = s.hasDepthLimit
-                ? '<span style="opacity:0.65;font-size:11px;margin-left:3px;" title="该规则设置了楼层深度限制，默认跳过">[限楼层]</span>'
+                ? '<span style="opacity:0.65;font-size:13px;margin-left:3px;" title="该规则设置了楼层深度限制，默认跳过">[限楼层]</span>'
                 : '';
             const tagBadge = s.matchedTags && s.matchedTags.length > 0
-                ? `<span style="opacity:0.75;font-size:11px;margin-left:4px;">(${escapeHtml(s.matchedTags.map(t => t.display).join(', '))})</span>`
+                ? `<span style="opacity:0.75;font-size:13px;margin-left:4px;">(${escapeHtml(s.matchedTags.map(t => t.display).join(', '))})</span>`
                 : '';
             const hitHint = s.hitCount > 0
-                ? `<span style="color:#67c23a;font-size:11px;margin-left:4px;">命中 ${s.hitCount} 次</span>`
-                : '<span style="opacity:0.45;font-size:11px;margin-left:4px;">当前会话未扫描到</span>';
+                ? `<span style="color:#67c23a;font-size:13px;margin-left:4px;">命中 ${s.hitCount} 次</span>`
+                : '<span style="opacity:0.45;font-size:13px;margin-left:4px;">当前会话未扫描到</span>';
 
             const hasMatchedTags = s.matchedTags && s.matchedTags.length > 0;
             const optionsHtml = s.isBeautify
@@ -1716,10 +1716,10 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
 
             return `
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:5px 0;border-bottom:1px dashed var(--SmartThemeBorderColor);">
-                <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;" title="${escapeHtml(s.findRegex)}">
+                <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:15px;" title="${escapeHtml(s.findRegex)}">
                     ${scopeTag}${typeBadge}${depthBadge} <span>${escapeHtml(s.scriptName || '未命名')}</span>${tagBadge}${hitHint}
                 </div>
-                <select class="text_pole pce-rule-action-sel" data-key="${escapeHtml(s.ruleKey)}" data-scope="${escapeHtml(s.scope)}" style="width:auto;min-width:142px;padding:3px 6px;font-size:13px;margin:0;flex-shrink:0;">
+                <select class="text_pole pce-rule-action-sel" data-key="${escapeHtml(s.ruleKey)}" data-scope="${escapeHtml(s.scope)}" style="width:auto;min-width:142px;padding:3px 6px;font-size:15px;margin:0;flex-shrink:0;">
                     ${optionsHtml}
                 </select>
             </div>`;
@@ -1731,7 +1731,7 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
             if (!bodyHtml) return '';
             return `
             <details ${openByDefault ? 'open' : ''} style="border:1px solid var(--SmartThemeBorderColor);border-radius:6px;padding:6px 10px;">
-                <summary style="cursor:pointer;font-size:13px;font-weight:bold;user-select:none;padding:2px 0;">
+                <summary style="cursor:pointer;font-size:15px;font-weight:bold;user-select:none;padding:2px 0;">
                     ${escapeHtml(title)} <span style="opacity:0.65;font-weight:normal;">(${count})</span>${badge}
                 </summary>
                 <div style="margin-top:6px;">${bodyHtml}</div>
@@ -1752,7 +1752,7 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
         if (presetScripts.length > 0) {
             const presetTitle = activePresetName ? `当前预设规则：${activePresetName}` : '当前预设规则';
             const presetBody = sortScriptsByHit(presetScripts).map(s => buildRuleRowHtml(s, false)).join('');
-            const presetBadge = activePresetName ? '<span style="font-size:11px;font-weight:normal;color:#67c23a;margin-left:6px;">独立配置</span>' : '';
+            const presetBadge = activePresetName ? '<span style="font-size:13px;font-weight:normal;color:#67c23a;margin-left:6px;">独立配置</span>' : '';
             sections.push(buildGroupHtml(presetTitle, presetScripts.length, presetBody, true, presetBadge));
         }
 
@@ -1773,14 +1773,14 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
         if (ignoredScripts.length > 0) {
             const ignoredNames = ignoredScripts.map(s => `[${s.scope}] ${s.scriptName || '未命名'}`).join('、');
             sections.push(`
-            <details style="margin-top:4px;opacity:0.7;font-size:11px;">
+            <details style="margin-top:4px;opacity:0.7;font-size:13px;">
                 <summary style="cursor:pointer;user-select:none;">已自动忽略 ${ignoredScripts.length} 条仅提示词/楼层深度限制正则（如不发送远端楼层）</summary>
                 <div style="padding:4px 8px;line-height:1.5;">${escapeHtml(ignoredNames)}</div>
             </details>`);
         }
 
         if (sections.length === 0) {
-            container.html('<div style="opacity:0.6;font-size:12px;">当前会话未检测到特殊标签，也没有已启用的导出相关正则</div>');
+            container.html('<div style="opacity:0.6;font-size:14px;">当前会话未检测到特殊标签，也没有已启用的导出相关正则</div>');
             return;
         }
 
@@ -1927,35 +1927,35 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
         const styleHtml = `
         <style id="pce-ui-styles">
             .pce-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--SmartThemeBorderColor); margin-bottom: 10px; }
-            .pce-tab-btn { flex: 1; background: transparent; border: none; border-bottom: 2px solid transparent; padding: 6px 10px; font-size: 13px; font-weight: 600; color: var(--SmartThemeBodyColor); opacity: 0.65; cursor: pointer; transition: opacity 0.15s, border-color 0.15s; }
+            .pce-tab-btn { flex: 1; background: transparent; border: none; border-bottom: 2px solid transparent; padding: 6px 10px; font-size:15px; font-weight: 600; color: var(--SmartThemeBodyColor); opacity: 0.65; cursor: pointer; transition: opacity 0.15s, border-color 0.15s; }
             .pce-tab-btn:hover { opacity: 0.9; }
             .pce-tab-btn.active { opacity: 1; border-bottom-color: var(--SmartThemeQuoteColor, #4a9eff); }
             .pce-tab-panel { display: none; }
             .pce-tab-panel.active { display: block; }
             .pce-setting-card { margin-bottom: 10px; padding: 9px 10px; border: 1px solid var(--SmartThemeBorderColor); border-radius: 6px; }
-            .pce-setting-title { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; font-weight: bold; font-size: 13px; }
-            .pce-setting-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; font-size: 13px; }
+            .pce-setting-title { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; font-weight: bold; font-size:15px; }
+            .pce-setting-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; font-size:15px; }
             .pce-setting-row:last-child { margin-bottom: 0; }
-            .pce-font-detect-box { margin: 6px 0 8px; padding: 6px 8px; border-radius: 4px; border: 1px dashed var(--SmartThemeBorderColor); font-size: 12px; line-height: 1.5; }
-            .pce-field-label { display: block; font-size: 12px; opacity: 0.85; margin-bottom: 4px; }
-            .pce-quick-btns { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; }
-            .pce-quick-btns .menu_button { padding: 2px 8px; font-size: 11.5px; }
+            .pce-font-detect-box { margin: 6px 0 8px; padding: 6px 8px; border-radius: 4px; border: 1px dashed var(--SmartThemeBorderColor); font-size:14px; line-height: 1.5; }
+            .pce-field-label { display: block; font-size:14px; opacity: 0.85; margin-bottom: 4px; }
+            .pce-quick-btns { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+            .pce-quick-btns .menu_button { padding: 3px 10px; font-size:13.5px; width: auto !important; flex: 0 0 auto; white-space: nowrap; }
             .pce-layer-picker { margin-top: 8px; border: 1px solid var(--SmartThemeBorderColor); border-radius: 5px; background: rgba(0, 0, 0, 0.12); }
-            .pce-layer-picker > summary { cursor: pointer; padding: 6px 9px; font-size: 12px; display: flex; align-items: center; justify-content: space-between; user-select: none; list-style: none; }
+            .pce-layer-picker > summary { cursor: pointer; padding: 6px 9px; font-size:14px; display: flex; align-items: center; justify-content: space-between; user-select: none; list-style: none; }
             .pce-layer-picker > summary::-webkit-details-marker { display: none; }
             .pce-layer-picker-body { padding: 7px 8px; border-top: 1px solid var(--SmartThemeBorderColor); display: flex; flex-direction: column; gap: 6px; }
             .pce-layer-toolbar { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
-            .pce-layer-toolbar .menu_button { padding: 2px 7px; font-size: 11.5px; }
+            .pce-layer-toolbar .menu_button { padding: 3px 9px; font-size:13.5px; width: auto !important; flex: 0 0 auto; white-space: nowrap; }
             .pce-layer-list { max-height: 200px; overflow-y: auto; border: 1px solid var(--SmartThemeBorderColor); border-radius: 4px; padding: 3px; display: flex; flex-direction: column; gap: 2px; }
-            .pce-layer-row { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 4px; cursor: pointer; font-size: 12px; user-select: none; }
+            .pce-layer-row { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 4px; cursor: pointer; font-size:14px; user-select: none; }
             .pce-layer-row:hover { background: rgba(255, 255, 255, 0.06); }
             .pce-layer-row.is-selected { background: rgba(74, 158, 255, 0.12); }
             .pce-layer-cb { margin: 0; cursor: pointer; flex-shrink: 0; }
-            .pce-layer-badge { font-size: 11px; font-weight: 600; padding: 1px 5px; border-radius: 3px; background: rgba(74, 158, 255, 0.18); flex-shrink: 0; }
+            .pce-layer-badge { font-size:13px; font-weight: 600; padding: 1px 5px; border-radius: 3px; background: rgba(74, 158, 255, 0.18); flex-shrink: 0; }
             .pce-layer-badge.is-opening { background: rgba(16, 185, 129, 0.2); }
             .pce-layer-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.85; }
-            .pce-footer-range { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; opacity: 0.85; margin-top: 8px; padding: 4px 2px; }
-            .pce-link-btn { background: none; border: none; color: var(--SmartThemeQuoteColor, #4a9eff); cursor: pointer; padding: 0; font-size: 12px; text-decoration: underline; }
+            .pce-footer-range { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size:14px; opacity: 0.85; margin-top: 8px; padding: 4px 2px; }
+            .pce-link-btn { background: none; border: none; color: var(--SmartThemeQuoteColor, #4a9eff); cursor: pointer; padding: 0; font-size:14px; text-decoration: underline; }
         </style>`;
         $('head').append(styleHtml);
     }
@@ -1985,13 +1985,13 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
         const panelOnlySettingsHtml = isPanel ? `
             <div class="pce-setting-card" style="padding:6px 8px;">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
-                    <span id="pce_version_status" style="font-size:12px;">版本状态未检测</span>
+                    <span id="pce_version_status" style="font-size:14px;">版本状态未检测</span>
                     <div style="display:flex;gap:6px;flex-shrink:0;">
-                        <button id="pce_check_ver_btn" class="menu_button" style="padding:2px 8px;font-size:12px;white-space:nowrap;">检查更新</button>
-                        <button id="pce_update_now_btn" class="menu_button" style="padding:2px 8px;font-size:12px;white-space:nowrap;display:none;">立即更新</button>
+                        <button id="pce_check_ver_btn" class="menu_button" style="padding:2px 8px;font-size:14px;white-space:nowrap;">检查更新</button>
+                        <button id="pce_update_now_btn" class="menu_button" style="padding:2px 8px;font-size:14px;white-space:nowrap;display:none;">立即更新</button>
                     </div>
                 </div>
-                <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px;">
+                <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:15px;">
                     <input type="checkbox" id="pce_show_in_wand" ${settings.showInWand ? 'checked' : ''}>
                     <span>在输入框左侧魔棒菜单中显示快捷导出按钮</span>
                 </label>
@@ -2006,10 +2006,10 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
         <div id="${prefix}_tab_main" class="pce-tab-panel active">
             <div style="margin-bottom:10px;">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:8px;">
-                    <span style="font-weight:bold;font-size:13px;">会话内容过滤与美化规则</span>
+                    <span style="font-weight:bold;font-size:15px;">会话内容过滤与美化规则</span>
                     <div style="display:flex;gap:6px;flex-shrink:0;">
-                        <button id="${prefix}_toggle_novel" class="menu_button" style="padding:2px 8px;font-size:12px;white-space:nowrap;" title="一键将所有美化组件设为彻底删除或恢复渲染">纯享文字</button>
-                        <button id="${prefix}_scan_rules" class="menu_button" style="padding:2px 8px;font-size:12px;white-space:nowrap;">扫描 / 刷新</button>
+                        <button id="${prefix}_toggle_novel" class="menu_button" style="padding:2px 8px;font-size:14px;white-space:nowrap;" title="一键将所有美化组件设为彻底删除或恢复渲染">纯享文字</button>
+                        <button id="${prefix}_scan_rules" class="menu_button" style="padding:2px 8px;font-size:14px;white-space:nowrap;">扫描 / 刷新</button>
                     </div>
                 </div>
                 <div id="${prefix}_rules_list" style="display:flex;flex-direction:column;gap:8px;"></div>
@@ -2021,9 +2021,9 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
             <div class="pce-setting-card" id="${prefix}_range_card">
                 <div class="pce-setting-title">
                     <span>导出范围与内容</span>
-                    <span id="${prefix}_layer_summary" style="font-size:12px;font-weight:normal;opacity:0.7;"></span>
+                    <span id="${prefix}_layer_summary" style="font-size:14px;font-weight:normal;opacity:0.7;"></span>
                 </div>
-                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;font-size:13px;">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;font-size:15px;">
                     <span>第</span>
                     <input type="number" id="${prefix}_from_layer" class="text_pole" style="width:64px;padding:3px 6px;margin:0;text-align:center;" min="0" value="0">
                     <span>层 至 第</span>
@@ -2036,7 +2036,7 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
                     <button type="button" id="${prefix}_range_recent_10" class="menu_button">最近 10 层</button>
                     <button type="button" id="${prefix}_range_recent_20" class="menu_button">最近 20 层</button>
                 </div>
-                <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px;">
+                <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:15px;">
                     <input type="checkbox" id="${prefix}_include_user" ${includeUser ? 'checked' : ''}>
                     <span>导出用户消息（User）</span>
                 </label>
@@ -2047,7 +2047,7 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
                     </summary>
                     <div class="pce-layer-picker-body">
                         <div class="pce-layer-toolbar">
-                            <input type="text" id="${prefix}_layer_search" class="text_pole" style="flex:1;min-width:120px;padding:3px 7px;margin:0;font-size:12px;" placeholder="搜剧情关键词或 #层号...">
+                            <input type="text" id="${prefix}_layer_search" class="text_pole" style="flex:1;min-width:120px;padding:3px 7px;margin:0;font-size:14px;" placeholder="搜剧情关键词或 #层号...">
                             <button type="button" id="${prefix}_layer_sel_all" class="menu_button">全选</button>
                             <button type="button" id="${prefix}_layer_sel_invert" class="menu_button">反选</button>
                             <button type="button" id="${prefix}_layer_sel_none" class="menu_button">清空</button>
@@ -2062,29 +2062,29 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
                     <span>HTML 美化选项</span>
                 </div>
                 <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:10px;">
-                    <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px;">
+                    <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:15px;">
                         <input type="checkbox" id="${prefix}_html_show_toc" ${showToc ? 'checked' : ''}>
                         <span>生成层数跳转目录</span>
                     </label>
-                    <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px;">
+                    <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:15px;">
                         <input type="checkbox" id="${prefix}_html_show_divider" ${showDivider ? 'checked' : ''}>
                         <span>显示层数分隔线（第 X 层）</span>
                     </label>
-                    <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px;">
+                    <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:15px;">
                         <input type="checkbox" id="${prefix}_html_show_avatar" ${showAvatar ? 'checked' : ''}>
                         <span>包含角色头像（内嵌离线）</span>
                     </label>
                 </div>
                 <div class="pce-setting-row">
                     <span>默认外观模式</span>
-                    <select id="${prefix}_html_default_theme" class="text_pole" style="width:auto;min-width:120px;padding:3px 8px;margin:0;font-size:12px;">
+                    <select id="${prefix}_html_default_theme" class="text_pole" style="width:auto;min-width:120px;padding:3px 8px;margin:0;font-size:14px;">
                         <option value="light" ${defaultTheme === 'light' ? 'selected' : ''}>浅色模式</option>
                         <option value="dark" ${defaultTheme === 'dark' ? 'selected' : ''}>深色模式</option>
                     </select>
                 </div>
                 <div class="pce-setting-row">
                     <span>正文字体模式</span>
-                    <select id="${prefix}_html_font_mode" class="text_pole" style="width:auto;min-width:160px;padding:3px 8px;margin:0;font-size:12px;">
+                    <select id="${prefix}_html_font_mode" class="text_pole" style="width:auto;min-width:160px;padding:3px 8px;margin:0;font-size:14px;">
                         <option value="tavern" ${fontMode === 'tavern' ? 'selected' : ''}>匹配当前酒馆字体</option>
                         <option value="custom" ${fontMode === 'custom' ? 'selected' : ''}>自定义字体</option>
                     </select>
@@ -2094,7 +2094,7 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
                     <div class="pce-font-detect-box">
                         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
                             <div id="${prefix}_tavern_font_info" style="flex:1;"></div>
-                            <button type="button" id="${prefix}_redetect_font" class="menu_button" style="padding:2px 6px;font-size:11px;white-space:nowrap;">重新检测</button>
+                            <button type="button" id="${prefix}_redetect_font" class="menu_button" style="padding:2px 6px;font-size:13px;white-space:nowrap;">重新检测</button>
                         </div>
                     </div>
                 </div>
@@ -2102,17 +2102,17 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
                 <div id="${prefix}_custom_font_box" style="display:${fontMode === 'custom' ? 'block' : 'none'};margin-top:6px;">
                     <div style="margin-bottom:8px;">
                         <label class="pce-field-label" for="${prefix}_custom_font_import">自定义字体导入代码（支持 @import / @font-face / 字体 CSS 链接）</label>
-                        <textarea id="${prefix}_custom_font_import" class="text_pole" rows="3" style="width:100%;font-size:12px;padding:5px 7px;margin:0;resize:vertical;" placeholder="例如：@import url('https://fonts.googleapis.com/css2?family=Noto+Serif+SC&display=swap');">${escapeHtml(customImport)}</textarea>
+                        <textarea id="${prefix}_custom_font_import" class="text_pole" rows="3" style="width:100%;font-size:14px;padding:5px 7px;margin:0;resize:vertical;" placeholder="例如：@import url('https://fonts.googleapis.com/css2?family=Noto+Serif+SC&display=swap');">${escapeHtml(customImport)}</textarea>
                     </div>
                     <div style="margin-bottom:8px;">
                         <label class="pce-field-label" for="${prefix}_custom_font_family">自定义字体名称（font-family，留空则尝试自动提取）</label>
-                        <input type="text" id="${prefix}_custom_font_family" class="text_pole" style="width:100%;font-size:12px;padding:4px 7px;margin:0;" placeholder="例如：&quot;Noto Serif SC&quot;, serif" value="${escapeAttr(customFamily)}">
+                        <input type="text" id="${prefix}_custom_font_family" class="text_pole" style="width:100%;font-size:14px;padding:4px 7px;margin:0;" placeholder="例如：&quot;Noto Serif SC&quot;, serif" value="${escapeAttr(customFamily)}">
                     </div>
                 </div>
 
                 <div style="margin-top:6px;">
                     <label class="pce-field-label" for="${prefix}_fallback_font">Fallback 备用字体（兜底字体链）</label>
-                    <input type="text" id="${prefix}_fallback_font" class="text_pole" style="width:100%;font-size:12px;padding:4px 7px;margin:0;" value="${escapeAttr(fallbackFont)}">
+                    <input type="text" id="${prefix}_fallback_font" class="text_pole" style="width:100%;font-size:14px;padding:4px 7px;margin:0;" value="${escapeAttr(fallbackFont)}">
                 </div>
             </div>
         </div>`;
