@@ -33,6 +33,7 @@ jQuery(async () => {
         exportIncludeUser: true,
         htmlShowToc: true,
         htmlShowLayerDivider: true,
+        htmlLayerDividerMode: '',
         htmlShowAvatar: false,
         htmlDefaultTheme: 'light',
         htmlFontMode: 'tavern',
@@ -49,6 +50,9 @@ jQuery(async () => {
     settings.tagActions = Object.assign({}, defaultSettings.tagActions, settings.tagActions || {});
     settings.ruleActions = Object.assign({}, settings.ruleActions || {});
     settings.presetConfigs = Object.assign({}, settings.presetConfigs || {});
+    if (!['layer', 'number', 'line', 'none'].includes(settings.htmlLayerDividerMode)) {
+        settings.htmlLayerDividerMode = settings.htmlShowLayerDivider === false ? 'none' : 'layer';
+    }
     context.extensionSettings[EXT_NAME] = settings;
 
     function saveSettings() {
@@ -1694,7 +1698,9 @@ jQuery(async () => {
         const renderedTurns = [];
 
         const showToc = settings.htmlShowToc !== false;
-        const showLayerDivider = settings.htmlShowLayerDivider !== false;
+        const dividerMode = ['layer', 'number', 'line', 'none'].includes(settings.htmlLayerDividerMode)
+            ? settings.htmlLayerDividerMode
+            : (settings.htmlShowLayerDivider === false ? 'none' : 'layer');
         const showAvatar = settings.htmlShowAvatar === true;
         const isDefaultDark = settings.htmlDefaultTheme === 'dark';
         const { bodyFontFamily, importedCss } = await buildHtmlFontConfigAsync();
@@ -1736,9 +1742,15 @@ jQuery(async () => {
 
             if (msgsHtml) {
                 const turnLabel = layer.isOpening ? '开场白' : `第 ${layer.layerNum} 层`;
-                const dividerHtml = showLayerDivider
-                    ? `<div class="turn-divider"><span>${escapeHtml(turnLabel)}</span></div>`
-                    : '';
+                let dividerHtml = '';
+                if (dividerMode === 'layer') {
+                    dividerHtml = `<div class="turn-divider"><span>${escapeHtml(turnLabel)}</span></div>`;
+                } else if (dividerMode === 'number') {
+                    const numText = String(layer.layerNum).padStart(2, '0');
+                    dividerHtml = `<div class="turn-divider"><span>${escapeHtml(numText)}</span></div>`;
+                } else if (dividerMode === 'line') {
+                    dividerHtml = '<div class="turn-divider turn-divider-plain"></div>';
+                }
                 renderedTurns.push({
                     layerNum: layer.layerNum,
                     isOpening: layer.isOpening,
@@ -1891,6 +1903,8 @@ header h1 { margin: 0 0 6px; font-size: 24px; font-weight: normal; }
 .turn + .turn { margin-top: 28px; }
 .turn-divider { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; color: var(--muted); font-size: 11px; font-family: sans-serif; letter-spacing: 0.08em; }
 .turn-divider::before, .turn-divider::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+.turn-divider.turn-divider-plain { gap: 0; }
+.turn-divider.turn-divider-plain::after { display: none; }
 .msg { margin-bottom: 24px; }
 .msg:last-child { margin-bottom: 0; }
 .role { display: flex; align-items: center; gap: 8px; font-size: 12px; letter-spacing: 0.08em; color: var(--muted); margin-bottom: 8px; font-family: sans-serif; font-weight: 600; }
@@ -2477,7 +2491,9 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
         const isPanel = Boolean(options.isPanel);
         const includeUser = settings.exportIncludeUser !== false;
         const showToc = settings.htmlShowToc !== false;
-        const showDivider = settings.htmlShowLayerDivider !== false;
+        const dividerMode = ['layer', 'number', 'line', 'none'].includes(settings.htmlLayerDividerMode)
+            ? settings.htmlLayerDividerMode
+            : (settings.htmlShowLayerDivider === false ? 'none' : 'layer');
         const showAvatar = settings.htmlShowAvatar === true;
         const defaultTheme = settings.htmlDefaultTheme === 'dark' ? 'dark' : 'light';
         const fontMode = settings.htmlFontMode === 'custom' ? 'custom' : 'tavern';
@@ -2570,13 +2586,18 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
                         <span>生成层数跳转目录</span>
                     </label>
                     <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:15px;">
-                        <input type="checkbox" id="${prefix}_html_show_divider" ${showDivider ? 'checked' : ''}>
-                        <span>显示层数分隔线（第 X 层）</span>
-                    </label>
-                    <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:15px;">
                         <input type="checkbox" id="${prefix}_html_show_avatar" ${showAvatar ? 'checked' : ''}>
                         <span>包含角色头像（内嵌离线）</span>
                     </label>
+                </div>
+                <div class="pce-setting-row">
+                    <span>层数分隔线</span>
+                    <select id="${prefix}_html_divider_mode" class="text_pole" style="width:auto;min-width:140px;padding:3px 8px;margin:0;font-size:14px;">
+                        <option value="layer" ${dividerMode === 'layer' ? 'selected' : ''}>第 X 层</option>
+                        <option value="number" ${dividerMode === 'number' ? 'selected' : ''}>01（数字）</option>
+                        <option value="line" ${dividerMode === 'line' ? 'selected' : ''}>仅分隔线（无文字）</option>
+                        <option value="none" ${dividerMode === 'none' ? 'selected' : ''}>不显示</option>
+                    </select>
                 </div>
                 <div class="pce-setting-row">
                     <span>默认外观模式</span>
@@ -2783,10 +2804,12 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
             $(`#${other}_html_show_toc`).prop('checked', settings.htmlShowToc);
         });
 
-        $(`#${prefix}_html_show_divider`).on('change', function () {
-            settings.htmlShowLayerDivider = $(this).is(':checked');
+        $(`#${prefix}_html_divider_mode`).on('change', function () {
+            const val = $(this).val();
+            settings.htmlLayerDividerMode = ['layer', 'number', 'line', 'none'].includes(val) ? val : 'layer';
+            settings.htmlShowLayerDivider = settings.htmlLayerDividerMode !== 'none';
             saveSettings();
-            $(`#${other}_html_show_divider`).prop('checked', settings.htmlShowLayerDivider);
+            $(`#${other}_html_divider_mode`).val(settings.htmlLayerDividerMode);
         });
 
         $(`#${prefix}_html_show_avatar`).on('change', function () {
@@ -2907,7 +2930,7 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
         <div id="pretty_chat_exporter_settings" class="extension_container">
             <div class="inline-drawer">
                 <div class="inline-drawer-toggle inline-drawer-header">
-                    <b>st-prettier-export 导出设置</b>
+                    <b>ST-Prettier-Export</b>
                     <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
                 </div>
                 <div class="inline-drawer-content" style="padding:10px 4px;">
