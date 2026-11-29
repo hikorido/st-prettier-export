@@ -3,6 +3,7 @@ jQuery(async () => {
     const EXT_PATH = `third-party/${EXT_NAME}`;
 
     const DEFAULT_FALLBACK_FONT = '"KingHwaOldSong", "Noto Serif SC", "Songti SC", serif';
+    const DEFAULT_FALLBACK_FONT_IMPORT = '@import url("https://fontsapi.zeoseven.com/309/main/result.css");';
 
     const defaultSettings = {
         showInWand: true,
@@ -309,6 +310,32 @@ jQuery(async () => {
             if (rootState.hasFontFaceUrl) hasFontFaceUrl = true;
             if (rootState.hasRelativeFontFace) hasRelativeFontFace = true;
             if (rootState.hasLocalFontFace) hasLocalFontFace = true;
+
+            // Check generic runtime-tracked FontFace instances (from any theme/helper script)
+            for (const fam of targetFamiliesSet) {
+                const tracked = trackedRuntimeFontFaces.get(fam);
+                if (tracked && tracked.size > 0) {
+                    hasFontFaceUrl = true;
+                    for (const cssText of tracked) {
+                        if (!seenFontFaceCss.has(cssText)) {
+                            seenFontFaceCss.add(cssText);
+                            fontFaceCssParts.push(cssText);
+                        }
+                    }
+                }
+            }
+        }
+
+        let hasLoadedRuntimeFace = false;
+        if (!hasOnlineImport && !hasFontFaceUrl && !hasLocalFontFace && targetFamiliesSet.size > 0) {
+            try {
+                for (const face of document.fonts || []) {
+                    if (face.status === 'loaded' && targetFamiliesSet.has(stripFontQuotes(face.family).toLowerCase())) {
+                        hasLoadedRuntimeFace = true;
+                        break;
+                    }
+                }
+            } catch {}
         }
 
         let sourceLabel = '本地 / 系统默认字体';
@@ -320,6 +347,8 @@ jQuery(async () => {
             sourceLabel = '在线 @font-face 导入，导出时将自动附带';
         } else if (hasLocalFontFace) {
             sourceLabel = '本地 @font-face / 系统字体';
+        } else if (hasLoadedRuntimeFace) {
+            sourceLabel = '主题/脚本动态注入字体（无法提取源文件，脱离酒馆后将使用 Fallback 字体）';
         }
 
         const hmOverlay = getActiveHmFontOverlay(computedFontFamily);
@@ -343,6 +372,37 @@ jQuery(async () => {
             sourceLabel,
             importedCss: [...importCssParts, ...fontFaceCssParts].join('\n')
         };
+    }
+
+    const trackedRuntimeFontFaces = new Map();
+    if (typeof window.FontFace === 'function' && !window.FontFace.__pceTracked) {
+        const NativeFontFace = window.FontFace;
+        const TrackedFontFace = function (family, source, descriptors) {
+            const instance = new NativeFontFace(family, source, descriptors);
+            try {
+                const cleanName = stripFontQuotes(family);
+                const cleanKey = cleanName.toLowerCase();
+                if (cleanKey && typeof source === 'string' && /url\(\s*['"]?https?:/i.test(source)) {
+                    const parts = [`font-family: "${cleanName}"`, `src: ${source}`];
+                    if (descriptors && typeof descriptors === 'object') {
+                        if (descriptors.style) parts.push(`font-style: ${descriptors.style}`);
+                        if (descriptors.weight) parts.push(`font-weight: ${descriptors.weight}`);
+                        if (descriptors.stretch) parts.push(`font-stretch: ${descriptors.stretch}`);
+                        if (descriptors.unicodeRange) parts.push(`unicode-range: ${descriptors.unicodeRange}`);
+                        if (descriptors.display) parts.push(`font-display: ${descriptors.display}`);
+                    }
+                    if (!trackedRuntimeFontFaces.has(cleanKey)) {
+                        trackedRuntimeFontFaces.set(cleanKey, new Set());
+                    }
+                    trackedRuntimeFontFaces.get(cleanKey).add(`@font-face { ${parts.join('; ')}; }`);
+                }
+            } catch {}
+            return instance;
+        };
+        TrackedFontFace.prototype = NativeFontFace.prototype;
+        Object.setPrototypeOf(TrackedFontFace, NativeFontFace);
+        TrackedFontFace.__pceTracked = true;
+        window.FontFace = TrackedFontFace;
     }
 
     let cachedHmFontOverlay = null;
@@ -601,20 +661,35 @@ jQuery(async () => {
         return buildHtmlFontConfig();
     }
 
+    function appendFallbackOnlineFontImport(bodyFontFamily, importedCss) {
+        const usesKingHwa = splitFontFamilyList(bodyFontFamily)
+            .some(f => stripFontQuotes(f).toLowerCase() === 'kinghwaoldsong');
+        if (!usesKingHwa) return importedCss;
+        const existing = String(importedCss || '');
+        if (/fontsapi\.zeoseven\.com\/309\/main\/result\.css/i.test(existing)) {
+            return existing;
+        }
+        return existing
+            ? `${DEFAULT_FALLBACK_FONT_IMPORT}\n${existing}`
+            : DEFAULT_FALLBACK_FONT_IMPORT;
+    }
+
     function buildHtmlFontConfig() {
         const fallback = (settings.htmlFallbackFont || '').trim() || DEFAULT_FALLBACK_FONT;
         if (settings.htmlFontMode === 'custom') {
             const { css, extractedFamily } = normalizeCustomFontImport(settings.htmlCustomFontImport);
             const customFamily = (settings.htmlCustomFontFamily || '').trim() || extractedFamily;
+            const bodyFontFamily = mergeFontFamilies(customFamily, fallback);
             return {
-                bodyFontFamily: mergeFontFamilies(customFamily, fallback),
-                importedCss: css
+                bodyFontFamily,
+                importedCss: appendFallbackOnlineFontImport(bodyFontFamily, css)
             };
         }
         const detected = detectTavernFontInfo();
+        const bodyFontFamily = mergeFontFamilies(detected.computedFontFamily, fallback);
         return {
-            bodyFontFamily: mergeFontFamilies(detected.computedFontFamily, fallback),
-            importedCss: detected.importedCss
+            bodyFontFamily,
+            importedCss: appendFallbackOnlineFontImport(bodyFontFamily, detected.importedCss)
         };
     }
 
@@ -2539,7 +2614,7 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
                 </div>
 
                 <div style="margin-top:6px;">
-                    <label class="pce-field-label" for="${prefix}_fallback_font">Fallback 备用字体（兜底字体链）</label>
+                    <label class="pce-field-label" for="${prefix}_fallback_font">Fallback 备用字体（兜底字体链，默认附带在线京华老宋 KingHwaOldSong）</label>
                     <input type="text" id="${prefix}_fallback_font" class="text_pole" style="width:100%;font-size:14px;padding:4px 7px;margin:0;" value="${escapeAttr(fallbackFont)}">
                 </div>
             </div>
