@@ -992,7 +992,7 @@ body.hide-widgets .widget-box { display: none; }
 <div class="toc-backdrop" onclick="document.body.classList.remove('toc-open')"></div>
 <aside class="toc-drawer" aria-label="层数目录">
     <div class="toc-header">
-        <span>目录 · ${escapeHtml(rangeText)}</span>
+        <span>目录</span>
         <button class="toc-close" aria-label="关闭目录" onclick="document.body.classList.remove('toc-open')">&times;</button>
     </div>
     <nav class="toc-list">${tocLinksHtml}</nav>
