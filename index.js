@@ -5,11 +5,13 @@ jQuery(async () => {
     const defaultSettings = {
         showInWand: true,
         tagActions: {
+            'comment:html': 'strip',
             'angle:content': 'unwrap',
             'angle:story': 'unwrap',
             'angle:text': 'unwrap',
             'angle:output': 'unwrap',
             'angle:response': 'unwrap',
+            'angle:本轮用户输入': 'unwrap',
             'angle:think': 'collapse',
             'angle:thought': 'collapse',
             'angle:thinking': 'collapse',
@@ -185,10 +187,12 @@ jQuery(async () => {
         const messages = Array.isArray(chat) ? chat.filter(m => !m.is_system) : [];
         const activeScripts = getActiveRegexScripts();
         const tagMap = new Map();
+        const topLevelKeys = new Set();
+        const childKeyMap = new Map();
 
-        const recordTag = (type, rawName) => {
+        const ensureTag = (type, rawName, displayOverride = null) => {
             const lower = rawName.toLowerCase();
-            if (type === 'angle' && IGNORED_HTML_TAGS.has(lower)) return;
+            if (type === 'angle' && IGNORED_HTML_TAGS.has(lower)) return null;
             const key = `${type}:${lower}`;
             if (!tagMap.has(key)) {
                 tagMap.set(key, {
@@ -196,45 +200,123 @@ jQuery(async () => {
                     type,
                     name: rawName,
                     lower,
-                    display: type === 'angle' ? `<${rawName}>` : `[${rawName}]`,
+                    display: displayOverride || (type === 'angle' ? `<${rawName}>` : `[${rawName}]`),
                     count: 0,
-                    matchedRegex: null
+                    matchedRegex: null,
+                    isTopLevel: false,
+                    children: []
                 });
             }
-            tagMap.get(key).count += 1;
+            return tagMap.get(key);
         };
 
         messages.forEach(m => {
-            const text = (m.mes || '').replace(/```[\s\S]*?```/g, '');
+            let text = (m.mes || '').replace(/```[\s\S]*?```/g, s => ' '.repeat(s.length));
+            const spans = [];
 
-            const angleRegex = /<\/?([a-zA-Z\u4e00-\u9fa5][a-zA-Z0-9_\-\u4e00-\u9fa5]*)(?:\s[^<>]*)?>/g;
+            text = text.replace(/<!--[\s\S]*?-->/g, (matched, offset) => {
+                const item = ensureTag('comment', 'html', '<!-- 注释/草稿 -->');
+                if (item) {
+                    item.count += 1;
+                    spans.push({ key: item.key, start: offset, end: offset + matched.length });
+                }
+                return ' '.repeat(matched.length);
+            });
+
+            const tokenRegex = /<(\/?)([a-zA-Z\u4e00-\u9fa5][a-zA-Z0-9_\-\u4e00-\u9fa5]*)(?:\s[^<>]*?)?(\/?)>|\[(\/?)([a-zA-Z\u4e00-\u9fa5][a-zA-Z0-9_\-\u4e00-\u9fa5]*)(?:=[^\]]*)?\](?!\()/g;
+            const stack = [];
             let match;
-            while ((match = angleRegex.exec(text)) !== null) {
-                recordTag('angle', match[1]);
+            while ((match = tokenRegex.exec(text)) !== null) {
+                if (match[2]) {
+                    if (match[3] === '/') continue;
+                    const isClose = match[1] === '/';
+                    const rawName = match[2];
+                    const lower = rawName.toLowerCase();
+                    if (IGNORED_HTML_TAGS.has(lower)) continue;
+                    const key = `angle:${lower}`;
+                    if (!isClose) {
+                        stack.push({ key, type: 'angle', rawName, start: match.index });
+                    } else {
+                        for (let i = stack.length - 1; i >= 0; i--) {
+                            if (stack[i].key === key) {
+                                const open = stack.splice(i, stack.length - i)[0];
+                                const item = ensureTag('angle', open.rawName);
+                                if (item) {
+                                    item.count += 1;
+                                    spans.push({ key: item.key, start: open.start, end: match.index + match[0].length });
+                                }
+                                break;
+                            }
+                        }
+                    }
+                } else if (match[5]) {
+                    const isClose = match[4] === '/';
+                    const rawName = match[5];
+                    const lower = rawName.toLowerCase();
+                    const key = `bracket:${lower}`;
+                    if (!isClose) {
+                        stack.push({ key, type: 'bracket', rawName, start: match.index });
+                    } else {
+                        for (let i = stack.length - 1; i >= 0; i--) {
+                            if (stack[i].key === key) {
+                                const open = stack.splice(i, stack.length - i)[0];
+                                const item = ensureTag('bracket', open.rawName);
+                                if (item) {
+                                    item.count += 1;
+                                    spans.push({ key: item.key, start: open.start, end: match.index + match[0].length });
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
             }
 
-            const bracketRegex = /\[\/?([a-zA-Z\u4e00-\u9fa5][a-zA-Z0-9_\-\u4e00-\u9fa5]*)(?:=[^\]]*)?\](?!\()/g;
-            while ((match = bracketRegex.exec(text)) !== null) {
-                recordTag('bracket', match[1]);
+            spans.sort((a, b) => a.start - b.start || (b.end - b.start) - (a.end - a.start));
+            const active = [];
+            for (const sp of spans) {
+                while (active.length && sp.start >= active[active.length - 1].end) {
+                    active.pop();
+                }
+                if (active.length === 0) {
+                    topLevelKeys.add(sp.key);
+                } else {
+                    const parentKey = active[active.length - 1].key;
+                    if (parentKey !== sp.key) {
+                        if (!childKeyMap.has(parentKey)) childKeyMap.set(parentKey, new Set());
+                        childKeyMap.get(parentKey).add(sp.key);
+                    }
+                }
+                active.push(sp);
             }
         });
 
         tagMap.forEach(item => {
-            const nameEsc = escapeRegExp(item.name);
-            const patternCheck = item.type === 'angle'
-                ? new RegExp(`<\\s*${nameEsc}\\b`, 'i')
-                : new RegExp(`\\\\?\\[\\s*${nameEsc}\\b`, 'i');
+            item.isTopLevel = topLevelKeys.has(item.key);
+            const cSet = childKeyMap.get(item.key);
+            if (cSet) {
+                item.children = Array.from(cSet).map(k => tagMap.get(k)).filter(Boolean);
+            }
 
-            const matched = activeScripts.find(s => patternCheck.test(s.findRegex));
-            if (matched) {
-                item.matchedRegex = matched;
+            if (item.type !== 'comment') {
+                const nameEsc = escapeRegExp(item.name);
+                const patternCheck = item.type === 'angle'
+                    ? new RegExp(`<\\s*${nameEsc}\\b`, 'i')
+                    : new RegExp(`\\\\?\\[\\s*${nameEsc}\\b`, 'i');
+
+                const matched = activeScripts.find(s => patternCheck.test(s.findRegex));
+                if (matched) {
+                    item.matchedRegex = matched;
+                }
             }
 
             if (!settings.tagActions[item.key]) {
-                if (matched) {
-                    const isBeautify = /```html/i.test(matched.replaceString || '');
+                if (item.type === 'comment') {
+                    settings.tagActions[item.key] = 'strip';
+                } else if (item.matchedRegex) {
+                    const isBeautify = /```html/i.test(item.matchedRegex.replaceString || '');
                     settings.tagActions[item.key] = isBeautify ? 'keep' : 'collapse';
-                } else if (['content', 'story', 'text', 'output', 'response', 'novel', 'chapter'].includes(item.lower)) {
+                } else if (['content', 'story', 'text', 'output', 'response', 'novel', 'chapter', '本轮用户输入'].includes(item.lower)) {
                     settings.tagActions[item.key] = 'unwrap';
                 } else {
                     settings.tagActions[item.key] = 'collapse';
@@ -265,6 +347,21 @@ jQuery(async () => {
     }
 
     function applySingleTagRule(text, item, action, collapsedBlocks, isMarkdownExport) {
+        if (item.type === 'comment') {
+            if (action === 'unwrap') {
+                return text.replace(/<!--\s*/g, '').replace(/\s*-->/g, '');
+            }
+            return text.replace(/<!--[\s\S]*?-->\s*/g, (matched) => {
+                if (action === 'collapse' && !isMarkdownExport && matched.trim()) {
+                    collapsedBlocks.push({
+                        title: 'HTML 注释/草稿',
+                        content: escapeHtml(matched.trim())
+                    });
+                }
+                return '';
+            });
+        }
+
         const nameEsc = escapeRegExp(item.name);
 
         if (item.type === 'angle') {
@@ -569,24 +666,50 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
             return;
         }
 
-        const html = tags.map(t => {
+        const topTags = tags.filter(t => t.isTopLevel);
+        const renderList = topTags.length ? topTags : tags;
+        const rows = [];
+        const visited = new Set();
+
+        const appendTagRow = (t, depth = 0) => {
+            if (visited.has(t.key)) return;
+            visited.add(t.key);
+
             const curAction = settings.tagActions[t.key] || 'keep';
             const regexHint = t.matchedRegex
                 ? `<span style="color:#409eff;font-size:11px;margin-left:4px;" title="关联正则: ${escapeHtml(t.matchedRegex.scriptName)}">[关联: ${escapeHtml(t.matchedRegex.scriptName)}]</span>`
                 : '';
-            return `
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0;border-bottom:1px dashed var(--SmartThemeBorderColor);">
+
+            let childHint = '';
+            if (t.children && t.children.length > 0 && curAction !== 'unwrap') {
+                const childDisplays = t.children.map(c => c.display);
+                const preview = childDisplays.slice(0, 2).join(', ') + (childDisplays.length > 2 ? ` 等${childDisplays.length}项` : '');
+                childHint = `<span style="opacity:0.55;font-size:11px;margin-left:6px;" title="内部包含: ${escapeHtml(childDisplays.join(', '))}">含 ${escapeHtml(preview)}</span>`;
+            }
+
+            const indentStyle = depth > 0 ? `padding-left:${depth * 14}px;` : '';
+            const prefixMark = depth > 0 ? '<span style="opacity:0.55;margin-right:3px;">↳</span>' : '';
+
+            rows.push(`
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0;${indentStyle}border-bottom:1px dashed var(--SmartThemeBorderColor);">
                 <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;" title="${escapeHtml(t.display)}">
-                    <code>${escapeHtml(t.display)}</code> <span style="opacity:0.65;">(${t.count}次)</span>${regexHint}
+                    ${prefixMark}<code>${escapeHtml(t.display)}</code> <span style="opacity:0.65;">(${t.count}次)</span>${regexHint}${childHint}
                 </div>
-                <select class="text_pole pce-tag-action-sel" data-key="${escapeHtml(t.key)}" style="width:auto;min-width:136px;padding:2px 6px;font-size:12px;margin:0;">
+                <select class="text_pole pce-tag-action-sel" data-key="${escapeHtml(t.key)}" style="width:auto;min-width:136px;padding:2px 6px;font-size:12px;margin:0;flex-shrink:0;">
                     <option value="unwrap" ${curAction === 'unwrap' ? 'selected' : ''}>1. 仅去标签保留正文</option>
                     <option value="collapse" ${curAction === 'collapse' ? 'selected' : ''}>2. 折叠保留内容</option>
                     <option value="strip" ${curAction === 'strip' ? 'selected' : ''}>3. 彻底删除整块</option>
                     <option value="keep" ${curAction === 'keep' ? 'selected' : ''}>4. 保持原样</option>
                 </select>
-            </div>`;
-        }).join('');
+            </div>`);
+
+            if (curAction === 'unwrap' && t.children && t.children.length > 0) {
+                t.children.forEach(child => appendTagRow(child, depth + 1));
+            }
+        };
+
+        renderList.forEach(t => appendTagRow(t, 0));
+        const html = rows.join('');
 
         container.html(html);
 
