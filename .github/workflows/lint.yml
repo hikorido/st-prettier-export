@@ -1,0 +1,30 @@
+name: Check Extension Syntax
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Validate manifest.json
+        run: |
+          node -e '
+            const fs = require("fs");
+            const m = JSON.parse(fs.readFileSync("manifest.json", "utf8"));
+            if (!m.display_name || !m.js || !m.version) {
+              throw new Error("manifest.json 缺少必填字段 (display_name / js / version)");
+            }
+            if (!fs.existsSync(m.js)) {
+              throw new Error("找不到入口文件: " + m.js);
+            }
+            console.log("manifest.json 校验通过:", m.display_name, m.version);
+          '
+      - name: Check index.js syntax
+        run: node --check index.js
