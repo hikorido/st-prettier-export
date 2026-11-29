@@ -716,6 +716,7 @@ jQuery(async () => {
                 border: '#e0e0e0',
                 userBg: '#f6f6f6',
                 accent: '#1a1a1a',
+                quote: '#3b5978',
                 em: 'inherit',
                 drawerBg: 'rgba(255,255,255,0.97)'
             }
@@ -731,6 +732,7 @@ jQuery(async () => {
                 border: '#2e2e2e',
                 userBg: '#1e1e1e',
                 accent: '#e2e2e2',
+                quote: '#8ab4d8',
                 em: 'inherit',
                 drawerBg: 'rgba(20,20,20,0.97)'
             }
@@ -746,6 +748,7 @@ jQuery(async () => {
                 border: '#e2d6be',
                 userBg: '#efe6d2',
                 accent: '#9c6644',
+                quote: '#8c5332',
                 em: '#6b4c35',
                 drawerBg: 'rgba(247,241,227,0.97)'
             }
@@ -761,6 +764,7 @@ jQuery(async () => {
                 border: '#cfdcd2',
                 userBg: '#e2ece4',
                 accent: '#417556',
+                quote: '#356b4b',
                 em: '#365f47',
                 drawerBg: 'rgba(237,243,238,0.97)'
             }
@@ -776,6 +780,7 @@ jQuery(async () => {
                 border: '#ebd8de',
                 userBg: '#f4e7eb',
                 accent: '#b85c75',
+                quote: '#a84762',
                 em: '#8f475b',
                 drawerBg: 'rgba(251,243,245,0.97)'
             }
@@ -791,6 +796,7 @@ jQuery(async () => {
                 border: '#293244',
                 userBg: '#1d2433',
                 accent: '#7aa2f7',
+                quote: '#7aa2f7',
                 em: '#a9b8d9',
                 drawerBg: 'rgba(22,27,38,0.97)'
             }
@@ -806,6 +812,7 @@ jQuery(async () => {
                 border: '#26372f',
                 userBg: '#192520',
                 accent: '#6bbf92',
+                quote: '#6bbf92',
                 em: '#96c9ad',
                 drawerBg: 'rgba(19,28,24,0.97)'
             }
@@ -980,6 +987,7 @@ jQuery(async () => {
                 border: rgbToHex(borderRgb),
                 userBg: rgbToHex(userBgRgb),
                 accent: rgbToHex(accentRgb),
+                quote: rgbToHex(accentRgb),
                 em: emCss,
                 drawerBg: `rgba(${bgRgb.r},${bgRgb.g},${bgRgb.b},0.97)`
             }
@@ -987,7 +995,7 @@ jQuery(async () => {
     }
 
     function buildHtmlThemeCssRule(selector, vars) {
-        return `${selector} { --bg: ${vars.bg}; --text: ${vars.text}; --muted: ${vars.muted}; --border: ${vars.border}; --user-bg: ${vars.userBg}; --accent: ${vars.accent}; --em: ${vars.em}; --drawer-bg: ${vars.drawerBg}; }`;
+        return `${selector} { --bg: ${vars.bg}; --text: ${vars.text}; --muted: ${vars.muted}; --border: ${vars.border}; --user-bg: ${vars.userBg}; --accent: ${vars.accent}; --quote: ${vars.quote || vars.accent}; --em: ${vars.em}; --drawer-bg: ${vars.drawerBg}; }`;
     }
 
     function getActivePresetInfo(ctx = SillyTavern.getContext()) {
@@ -1730,6 +1738,7 @@ jQuery(async () => {
             let html = escapeHtml(trimmed);
             html = html.replace(/\*\*([\s\S]+?)\*\*/g, '<strong>$1</strong>');
             html = html.replace(/\*([^\*\n]+?)\*/g, '<em>$1</em>');
+            html = html.replace(/“([^“”\n]+)”/g, '<span class="quote">“$1”</span>');
             return `<p>${html.replace(/\n/g, '<br>')}</p>`;
         }).join('');
     }
@@ -2315,6 +2324,7 @@ header h1 { margin: 0 0 6px; font-size: 24px; font-weight: normal; }
 .content p { margin: 0 0 1em; }
 .content p:last-child { margin-bottom: 0; }
 .content em { color: var(--em, inherit); }
+.content .quote { color: var(--quote, var(--accent, inherit)); }
 .widget-box { margin: 10px 0; width: 100%; }
 .pce-widget-frame { width: 100%; height: 42px; border: none; display: block; background: transparent; }
 details { margin: 8px 0 12px; font-size: 13px; color: var(--muted); border: 1px solid var(--border); border-radius: 5px; padding: 6px 10px; font-family: sans-serif; }
