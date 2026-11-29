@@ -494,7 +494,7 @@ jQuery(async () => {
             const widgetMatch = trimmed.match(/^__PCE_WIDGET_(\d+)__$/);
             if (widgetMatch) {
                 const widgetHtml = widgets[Number(widgetMatch[1])] || '';
-                return `<div class="widget-box"><iframe class="pce-widget-frame" sandbox="allow-scripts allow-same-origin" srcdoc="${escapeAttr(widgetHtml)}"></iframe></div>`;
+                return `<div class="widget-box"><iframe class="pce-widget-frame" sandbox="allow-scripts allow-same-origin allow-modals" srcdoc="${escapeAttr(widgetHtml)}"></iframe></div>`;
             }
             let html = escapeHtml(trimmed);
             html = html.replace(/\*\*([\s\S]+?)\*\*/g, '<strong>$1</strong>');
