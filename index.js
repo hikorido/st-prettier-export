@@ -2297,15 +2297,15 @@ body { margin: 0; background: var(--bg); color: var(--text); font-family: ${body
 .toolbar { position: fixed; top: 14px; right: 16px; z-index: 120; font-family: sans-serif; }
 .toolbar-menu-btn { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 5px; width: 32px; height: 28px; display: flex; justify-content: center; align-items: center; gap: 3px; padding: 0; cursor: pointer; }
 .toolbar-menu-btn span { display: block; width: 3.5px; height: 3.5px; border-radius: 50%; background: var(--text); }
-.toolbar-dropdown { position: absolute; top: calc(100% + 6px); right: 0; min-width: 168px; background: var(--drawer-bg); border: 1px solid var(--border); border-radius: 5px; box-shadow: 0 8px 24px rgba(0,0,0,0.14); padding: 6px; display: none; flex-direction: column; gap: 5px; }
+.toolbar-dropdown { position: absolute; top: calc(100% + 6px); right: 0; width: max-content; min-width: 128px; background: var(--drawer-bg); border: 1px solid var(--border); border-radius: 5px; box-shadow: 0 8px 24px rgba(0,0,0,0.14); padding: 5px; display: none; flex-direction: column; gap: 4px; }
 .toolbar.open .toolbar-dropdown { display: flex; }
-.toolbar-dropdown button { width: 100%; text-align: left; background: transparent; color: var(--text); border: 1px solid var(--border); border-radius: 5px; padding: 6px 10px; font-size: 12px; cursor: pointer; font-family: sans-serif; display: flex; justify-content: space-between; align-items: center; }
+.toolbar-dropdown button { width: 100%; text-align: left; background: transparent; color: var(--text); border: 1px solid var(--border); border-radius: 5px; padding: 5px 8px; font-size: 12px; cursor: pointer; font-family: sans-serif; display: flex; justify-content: space-between; align-items: center; gap: 12px; white-space: nowrap; }
 .toolbar-dropdown button:hover { background: var(--user-bg); }
 .toolbar-dropdown button.is-active { background: var(--user-bg); border-color: var(--accent, var(--text)); font-weight: 600; }
-.toolbar-dropdown button::after { content: ""; width: 14px; height: 14px; border: 1px solid var(--border); border-radius: 3px; display: inline-flex; align-items: center; justify-content: center; font-size: 10px; line-height: 1; flex-shrink: 0; }
+.toolbar-dropdown button::after { content: ""; width: 13px; height: 13px; border: 1px solid var(--border); border-radius: 3px; display: inline-flex; align-items: center; justify-content: center; font-size: 10px; line-height: 1; flex-shrink: 0; }
 .toolbar-dropdown button.is-active::after { content: "✓"; background: var(--accent, var(--text)); color: var(--bg); border-color: var(--accent, var(--text)); }
-.toolbar-theme-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 6px 2px; font-size: 12px; color: var(--muted); }
-.toolbar-select { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 5px; padding: 4px 8px; font-size: 12px; cursor: pointer; font-family: sans-serif; flex: 1; min-width: 0; }
+.toolbar-theme-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 2px 4px 1px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.toolbar-select { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 5px; padding: 3px 6px; font-size: 12px; cursor: pointer; font-family: sans-serif; width: auto; min-width: 0; }
 .container { max-width: 680px; margin: 0 auto; padding: 56px 20px 80px; }
 header { border-bottom: 1px solid var(--accent, var(--text)); padding-bottom: 16px; margin-bottom: 40px; }
 header h1 { margin: 0 0 6px; font-size: 24px; font-weight: normal; }
