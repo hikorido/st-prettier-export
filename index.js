@@ -1,5 +1,22 @@
 jQuery(async () => {
+    const EXT_NAME = 'st-pretty-export';
+    const defaultSettings = {
+        showInWand: true,
+        customTags: 'think, details',
+        selectedRegexIds: [],
+        keepCollapsedInHtml: true
+    };
+
     const context = SillyTavern.getContext();
+    if (!context.extensionSettings[EXT_NAME]) {
+        context.extensionSettings[EXT_NAME] = structuredClone(defaultSettings);
+    }
+    const settings = Object.assign({}, defaultSettings, context.extensionSettings[EXT_NAME]);
+    context.extensionSettings[EXT_NAME] = settings;
+
+    function saveSettings() {
+        context.saveSettingsDebounced();
+    }
 
     function escapeHtml(str) {
         return String(str)
@@ -9,35 +26,86 @@ jQuery(async () => {
             .replace(/"/g, '&quot;');
     }
 
-    function formatMarkdownText(text) {
-        let html = escapeHtml(text);
-        html = html.replace(/\*\*([\s\S]+?)\*\*/g, '<strong>$1</strong>');
-        html = html.replace(/\*([^\*\n]+?)\*/g, '<em>$1</em>');
-        return html.split(/\n{2,}/).map(p => `<p>${p.replace(/\n/g, '<br>')}</p>`).join('');
+    function getActiveRegexScripts() {
+        const ctx = SillyTavern.getContext();
+        const globalScripts = Array.isArray(ctx.extensionSettings?.regex) ? ctx.extensionSettings.regex : [];
+        const charId = ctx.characterId;
+        const charScripts = (charId !== undefined && ctx.characters?.[charId]?.data?.extensions?.regex_scripts)
+            ? ctx.characters[charId].data.extensions.regex_scripts
+            : [];
+
+        const all = [
+            ...globalScripts.map(s => ({ ...s, scope: '全局' })),
+            ...charScripts.map(s => ({ ...s, scope: '角色' }))
+        ];
+        return all.filter(s => s && !s.disabled && s.findRegex);
     }
 
-    function parseMessage(rawText, options) {
+    function parseRegexString(regexStr) {
+        const match = regexStr.match(/^\/([\s\S]+)\/([gimsuy]*)$/);
+        if (match) {
+            return new RegExp(match[1], match[2].includes('g') ? match[2] : match[2] + 'g');
+        }
+        return new RegExp(regexStr, 'g');
+    }
+
+    function parseMessage(rawText) {
         let text = rawText || '';
         const collapsedBlocks = [];
 
-        text = text.replace(/<think>([\s\S]*?)<\/think>/gi, (_, content) => {
-            if (options.keepThink) {
-                collapsedBlocks.push({ title: '思考过程', content: escapeHtml(content.trim()) });
+        const activeScripts = getActiveRegexScripts();
+        activeScripts.forEach(script => {
+            if (settings.selectedRegexIds.includes(script.id)) {
+                try {
+                    const regex = parseRegexString(script.findRegex);
+                    text = text.replace(regex, (matched) => {
+                        if (settings.keepCollapsedInHtml && matched.trim()) {
+                            collapsedBlocks.push({
+                                title: `正则命中：${escapeHtml(script.scriptName || '未命名规则')}`,
+                                content: escapeHtml(matched.trim())
+                            });
+                        }
+                        return script.replaceString || '';
+                    });
+                } catch (e) {
+                    console.warn('[PrettyChatExport] Regex parse error:', script.scriptName, e);
+                }
             }
-            return '';
         });
 
-        text = text.replace(/<(details|div|table|style)[\s\S]*?<\/\1>/gi, (match) => {
-            if (options.keepHtmlBlocks) {
-                collapsedBlocks.push({ title: '状态栏 / 附加面板', content: escapeHtml(match.trim()) });
+        const tagList = (settings.customTags || '')
+            .split(/[,，\s]+/)
+            .map(t => t.trim().replace(/[<>\/]/g, ''))
+            .filter(Boolean);
+
+        tagList.forEach(tag => {
+            try {
+                const tagRegex = new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?<\\/${tag}>\\s*`, 'gi');
+                text = text.replace(tagRegex, (matched) => {
+                    if (settings.keepCollapsedInHtml && matched.trim()) {
+                        collapsedBlocks.push({
+                            title: `标签内容：<${escapeHtml(tag)}>`,
+                            content: escapeHtml(matched.trim())
+                        });
+                    }
+                    return '';
+                });
+            } catch (e) {
+                console.warn('[PrettyChatExport] Tag parse error:', tag, e);
             }
-            return '';
         });
 
         return {
             cleanText: text.trim(),
             collapsedBlocks
         };
+    }
+
+    function formatMarkdownText(text) {
+        let html = escapeHtml(text);
+        html = html.replace(/\*\*([\s\S]+?)\*\*/g, '<strong>$1</strong>');
+        html = html.replace(/\*([^\*\n]+?)\*/g, '<em>$1</em>');
+        return html.split(/\n{2,}/).map(p => `<p>${p.replace(/\n/g, '<br>')}</p>`).join('');
     }
 
     function downloadFile(filename, content, mimeType) {
@@ -52,15 +120,19 @@ jQuery(async () => {
         URL.revokeObjectURL(url);
     }
 
-    function exportAsHtml(options) {
+    function exportAsHtml() {
         const { chat, name1, name2 } = SillyTavern.getContext();
+        if (!chat || chat.length === 0) {
+            toastr.warning('当前没有可导出的聊天记录');
+            return;
+        }
         const messages = chat.filter(m => !m.is_system);
         const dateStr = new Date().toISOString().slice(0, 10);
 
         const bodyHtml = messages.map(m => {
             const isUser = Boolean(m.is_user);
             const sender = escapeHtml(m.name || (isUser ? name1 : name2));
-            const { cleanText, collapsedBlocks } = parseMessage(m.mes, options);
+            const { cleanText, collapsedBlocks } = parseMessage(m.mes);
 
             const detailsHtml = collapsedBlocks.map(b =>
                 `<details><summary>${b.title}</summary><pre>${b.content}</pre></details>`
@@ -125,6 +197,10 @@ body.hide-user .msg.user { display: none; }
 
     function exportAsMarkdown() {
         const { chat, name1, name2 } = SillyTavern.getContext();
+        if (!chat || chat.length === 0) {
+            toastr.warning('当前没有可导出的聊天记录');
+            return;
+        }
         const messages = chat.filter(m => !m.is_system);
         const dateStr = new Date().toISOString().slice(0, 10);
 
@@ -137,56 +213,226 @@ body.hide-user .msg.user { display: none; }
         messages.forEach(m => {
             const isUser = Boolean(m.is_user);
             const sender = m.name || (isUser ? name1 : name2);
-            const { cleanText } = parseMessage(m.mes, { keepThink: false, keepHtmlBlocks: false });
+            const { cleanText } = parseMessage(m.mes);
             mdLines.push(`### **${sender}**\n\n${cleanText}\n\n---\n`);
         });
 
         downloadFile(`${name2}_${dateStr}.md`, mdLines.join('\n'), 'text/markdown;charset=utf-8');
     }
 
-    function showExportDialog() {
-        const { chat } = SillyTavern.getContext();
-        if (!chat || chat.length === 0) {
-            toastr.warning('当前没有可导出的聊天记录');
+    function renderRegexCheckboxes(containerSelector) {
+        const container = $(containerSelector);
+        if (!container.length) return;
+        const scripts = getActiveRegexScripts();
+        if (scripts.length === 0) {
+            container.html('<div style="opacity:0.6;font-size:12px;">当前没有已启用的正则脚本</div>');
             return;
         }
+        const html = scripts.map(s => {
+            const checked = settings.selectedRegexIds.includes(s.id) ? 'checked' : '';
+            const preview = escapeHtml(s.findRegex.slice(0, 36)) + (s.findRegex.length > 36 ? '...' : '');
+            return `
+            <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;margin:4px 0;cursor:pointer;" title="${escapeHtml(s.findRegex)}">
+                <input type="checkbox" class="pce-regex-cb" data-id="${escapeHtml(s.id)}" ${checked}>
+                <span>[${s.scope}] ${escapeHtml(s.scriptName || '未命名')} <code style="font-size:11px;opacity:0.7;">${preview}</code></span>
+            </label>`;
+        }).join('');
+        container.html(html);
 
+        container.find('.pce-regex-cb').on('change', function () {
+            const id = $(this).data('id');
+            if ($(this).is(':checked')) {
+                if (!settings.selectedRegexIds.includes(id)) settings.selectedRegexIds.push(id);
+            } else {
+                settings.selectedRegexIds = settings.selectedRegexIds.filter(item => item !== id);
+            }
+            saveSettings();
+            renderRegexCheckboxes('#pce_panel_regex_list');
+            renderRegexCheckboxes('#pce_popup_regex_list');
+        });
+    }
+
+    async function checkRemoteVersion() {
+        const statusEl = $('#pce_version_status');
+        statusEl.text('正在检查远端仓库...');
+        try {
+            const localRes = await fetch(`/scripts/extensions/third-party/${EXT_NAME}/manifest.json?t=${Date.now()}`);
+            const localManifest = await localRes.json();
+            const localVer = localManifest.version || '0.0.0';
+            const repoUrl = localManifest.homePage || '';
+            const match = repoUrl.match(/github\.com\/([^\/]+\/[^\/]+)/);
+
+            if (!match) {
+                statusEl.text(`本地 v${localVer}（未配置 GitHub homePage）`);
+                return;
+            }
+
+            const repoPath = match[1].replace(/\.git$/, '');
+            const remoteRes = await fetch(`https://raw.githubusercontent.com/${repoPath}/main/manifest.json?t=${Date.now()}`);
+            if (!remoteRes.ok) throw new Error('无法访问远端 manifest');
+            const remoteManifest = await remoteRes.json();
+            const remoteVer = remoteManifest.version || '0.0.0';
+
+            if (remoteVer !== localVer) {
+                statusEl.html(`<span style="color:#e6a23c;">发现新版本：v${remoteVer}（当前 v${localVer}）</span>`);
+                $('#pce_update_now_btn').show();
+            } else {
+                statusEl.html(`<span style="color:#67c23a;">已是最新版本 (v${localVer})</span>`);
+                $('#pce_update_now_btn').hide();
+            }
+        } catch (err) {
+            statusEl.text('版本检查失败，请确认仓库为 Public 或网络通畅');
+        }
+    }
+
+    async function triggerExtensionUpdate() {
+        const btn = $('#pce_update_now_btn');
+        btn.prop('disabled', true).text('更新中...');
+        try {
+            const res = await fetch('/api/extensions/update', {
+                method: 'POST',
+                headers: SillyTavern.getContext().getRequestHeaders(),
+                body: JSON.stringify({ extensionName: EXT_NAME, global: false })
+            });
+            if (res.ok) {
+                toastr.success('扩展更新成功，即将刷新页面...');
+                setTimeout(() => location.reload(), 1000);
+            } else {
+                throw new Error(await res.text());
+            }
+        } catch (e) {
+            toastr.error('自动更新失败，请在 Manage extensions 中手动更新');
+            btn.prop('disabled', false).text('立即更新');
+        }
+    }
+
+    function updateWandVisibility() {
+        const wandBtn = $('#pretty_chat_export_btn');
+        if (settings.showInWand) {
+            if (!wandBtn.length) {
+                const menuButton = `
+                <div id="pretty_chat_export_btn" class="list-group-item flex-container flexGap5">
+                    <div class="fa-solid fa-book-open extensionsMenuExtensionButton"></div>
+                    <span>导出美化存档</span>
+                </div>`;
+                $('#extensionsMenu').append(menuButton);
+                $('#pretty_chat_export_btn').on('click', showExportDialog);
+            }
+        } else {
+            wandBtn.remove();
+        }
+    }
+
+    function buildFilterControlsHtml(prefix) {
+        return `
+        <div style="margin-bottom:10px;">
+            <div style="font-weight:bold;margin-bottom:4px;">1. 自定义过滤 XML/HTML 标签（逗号分隔）</div>
+            <input type="text" id="${prefix}_custom_tags" class="text_pole" placeholder="例如：think, details, status" value="${escapeHtml(settings.customTags)}">
+        </div>
+        <div style="margin-bottom:10px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                <span style="font-weight:bold;">2. 同步应用当前启用的 Regex 清洗规则</span>
+                <button id="${prefix}_refresh_regex" class="menu_button" style="padding:2px 8px;font-size:12px;">刷新列表</button>
+            </div>
+            <div id="${prefix}_regex_list" style="max-height:140px;overflow-y:auto;border:1px solid var(--SmartThemeBorderColor);padding:6px;border-radius:4px;"></div>
+        </div>
+        <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;margin-bottom:12px;cursor:pointer;">
+            <input type="checkbox" id="${prefix}_keep_collapsed" ${settings.keepCollapsedInHtml ? 'checked' : ''}>
+            <span>在导出的 HTML 中用折叠框保留被过滤内容（取消则彻底删除）</span>
+        </label>`;
+    }
+
+    function bindFilterControlEvents(prefix) {
+        $(`#${prefix}_custom_tags`).on('input', function () {
+            settings.customTags = $(this).val();
+            saveSettings();
+            const other = prefix === 'pce_panel' ? 'pce_popup' : 'pce_panel';
+            $(`#${other}_custom_tags`).val(settings.customTags);
+        });
+
+        $(`#${prefix}_keep_collapsed`).on('change', function () {
+            settings.keepCollapsedInHtml = $(this).is(':checked');
+            saveSettings();
+            const other = prefix === 'pce_panel' ? 'pce_popup' : 'pce_panel';
+            $(`#${other}_keep_collapsed`).prop('checked', settings.keepCollapsedInHtml);
+        });
+
+        $(`#${prefix}_refresh_regex`).on('click', () => {
+            renderRegexCheckboxes(`#${prefix}_regex_list`);
+        });
+
+        renderRegexCheckboxes(`#${prefix}_regex_list`);
+    }
+
+    function showExportDialog() {
         const html = `
-        <div style="text-align: left; padding: 10px 4px;">
-            <h3 style="margin-top: 0;">导出美化存档</h3>
-            <label style="display: block; margin-bottom: 8px; cursor: pointer;">
-                <input type="checkbox" id="pce_keep_think" checked> HTML 中折叠保留 &lt;think&gt; 思考过程
-            </label>
-            <label style="display: block; margin-bottom: 16px; cursor: pointer;">
-                <input type="checkbox" id="pce_keep_html"> HTML 中折叠保留状态栏 / HTML 面板
-            </label>
-            <div style="display: flex; gap: 10px; justify-content: flex-end;">
-                <button id="pce_btn_md" class="menu_button">导出 Markdown</button>
-                <button id="pce_btn_html" class="menu_button">导出单文件 HTML</button>
+        <div style="text-align:left;padding:6px;">
+            <h3 style="margin-top:0;">导出美化存档</h3>
+            ${buildFilterControlsHtml('pce_popup')}
+            <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:14px;">
+                <button id="pce_popup_md" class="menu_button">导出 Markdown</button>
+                <button id="pce_popup_html" class="menu_button">导出单文件 HTML</button>
             </div>
         </div>`;
 
         context.callGenericPopup(html, context.POPUP_TYPE.TEXT, '', { okButton: '关闭' });
 
         setTimeout(() => {
-            $('#pce_btn_html').on('click', () => {
-                exportAsHtml({
-                    keepThink: $('#pce_keep_think').is(':checked'),
-                    keepHtmlBlocks: $('#pce_keep_html').is(':checked')
-                });
-            });
-            $('#pce_btn_md').on('click', () => {
-                exportAsMarkdown();
-            });
+            bindFilterControlEvents('pce_popup');
+            $('#pce_popup_html').on('click', exportAsHtml);
+            $('#pce_popup_md').on('click', exportAsMarkdown);
         }, 50);
     }
 
-    const menuButton = `
-    <div id="pretty_chat_export_btn" class="list-group-item flex-container flexGap5">
-        <div class="fa-solid fa-book-open extensionsMenuExtensionButton"></div>
-        <span>导出美化存档</span>
-    </div>`;
+    function mountExtensionSettingsPanel() {
+        const panelHtml = `
+        <div id="pretty_chat_exporter_settings" class="extension_container">
+            <div class="inline-drawer">
+                <div class="inline-drawer-toggle inline-drawer-header">
+                    <b>Pretty Chat Exporter 导出设置</b>
+                    <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+                </div>
+                <div class="inline-drawer-content" style="padding:10px 4px;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;padding:6px 8px;border:1px solid var(--SmartThemeBorderColor);border-radius:4px;">
+                        <span id="pce_version_status" style="font-size:12px;">版本状态未检测</span>
+                        <div style="display:flex;gap:6px;">
+                            <button id="pce_check_ver_btn" class="menu_button" style="padding:2px 8px;font-size:12px;">检查更新</button>
+                            <button id="pce_update_now_btn" class="menu_button" style="padding:2px 8px;font-size:12px;display:none;">立即更新</button>
+                        </div>
+                    </div>
 
-    $('#extensionsMenu').append(menuButton);
-    $('#pretty_chat_export_btn').on('click', showExportDialog);
+                    <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;margin-bottom:12px;cursor:pointer;">
+                        <input type="checkbox" id="pce_show_in_wand" ${settings.showInWand ? 'checked' : ''}>
+                        <span>在输入框左侧魔棒菜单中显示快捷导出按钮</span>
+                    </label>
+
+                    ${buildFilterControlsHtml('pce_panel')}
+
+                    <div style="display:flex;gap:8px;margin-top:10px;">
+                        <button id="pce_panel_md" class="menu_button" style="flex:1;">导出 Markdown</button>
+                        <button id="pce_panel_html" class="menu_button" style="flex:1;">导出单文件 HTML</button>
+                    </div>
+                </div>
+            </div>
+        </div>`;
+
+        $('#extensions_settings2').append(panelHtml);
+
+        $('#pce_show_in_wand').on('change', function () {
+            settings.showInWand = $(this).is(':checked');
+            saveSettings();
+            updateWandVisibility();
+        });
+
+        $('#pce_check_ver_btn').on('click', checkRemoteVersion);
+        $('#pce_update_now_btn').on('click', triggerExtensionUpdate);
+        $('#pce_panel_html').on('click', exportAsHtml);
+        $('#pce_panel_md').on('click', exportAsMarkdown);
+
+        bindFilterControlEvents('pce_panel');
+        checkRemoteVersion();
+    }
+
+    mountExtensionSettingsPanel();
+    updateWandVisibility();
 });
