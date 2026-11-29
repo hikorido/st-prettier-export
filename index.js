@@ -2048,6 +2048,16 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
         $('#pce_panel_html').on('click', exportAsHtml);
         $('#pce_panel_md').on('click', exportAsMarkdown);
 
+        $('#pretty_chat_exporter_settings .inline-drawer-toggle').on('click', () => {
+            setTimeout(() => {
+                const $content = $('#pretty_chat_exporter_settings .inline-drawer-content');
+                if ($content.is(':visible')) {
+                    renderUnifiedRulesList('#pce_panel_rules_list');
+                    refreshTavernFontUI('pce_panel');
+                }
+            }, 60);
+        });
+
         bindFilterControlEvents('pce_panel');
         checkRemoteVersion();
     }
