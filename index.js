@@ -1,12 +1,29 @@
 jQuery(async () => {
-    const EXT_NAME = 'st-pretty-export';
+    const EXT_NAME = new URL(import.meta.url).pathname.split('/').slice(-2, -1)[0] || 'chat-history-prettier';
     const EXT_PATH = `third-party/${EXT_NAME}`;
+
     const defaultSettings = {
         showInWand: true,
-        customTags: 'think, details, recall, supplement, UpdateVariable',
+        tagActions: {
+            'angle:content': 'unwrap',
+            'angle:story': 'unwrap',
+            'angle:text': 'unwrap',
+            'angle:output': 'unwrap',
+            'angle:response': 'unwrap',
+            'angle:think': 'collapse',
+            'angle:thought': 'collapse',
+            'angle:thinking': 'collapse',
+            'angle:analysis': 'collapse',
+            'angle:updatevariable': 'collapse',
+            'angle:details': 'collapse',
+            'angle:recall': 'strip',
+            'angle:supplement': 'strip',
+            'bracket:choice': 'collapse',
+            'bracket:think': 'collapse',
+            'bracket:status': 'collapse'
+        },
         selectedRegexIds: [],
-        htmlWidgetMode: 'render',
-        keepCollapsedInHtml: true
+        htmlWidgetMode: 'render'
     };
 
     const context = SillyTavern.getContext();
@@ -14,6 +31,7 @@ jQuery(async () => {
         context.extensionSettings[EXT_NAME] = structuredClone(defaultSettings);
     }
     const settings = Object.assign({}, defaultSettings, context.extensionSettings[EXT_NAME]);
+    settings.tagActions = Object.assign({}, defaultSettings.tagActions, settings.tagActions || {});
     context.extensionSettings[EXT_NAME] = settings;
 
     function saveSettings() {
@@ -34,10 +52,13 @@ jQuery(async () => {
             .replace(/"/g, '&quot;');
     }
 
+    function escapeRegExp(str) {
+        return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    }
+
     function getPresetRegexScripts(ctx) {
         const collected = [];
         const seen = new Set();
-
         const pushUnique = (arr) => {
             if (!Array.isArray(arr)) return;
             arr.forEach(s => {
@@ -77,19 +98,15 @@ jQuery(async () => {
         const presetScripts = getPresetRegexScripts(ctx);
 
         const disabledIds = new Set();
-
         $('.regex_script_item').each(function () {
-            const $item = $(this);
-            const id = $item.attr('id') || $item.data('id');
+            const $item =$(this);
+            const id = $item.attr('id') \vert{}\vert{}$item.data('id');
             if (!id) return;
-
-            const $toggle = $item.find('input[type="checkbox"]').first();
+            const $toggle =$item.find('input[type="checkbox"]').first();
             const isStrike = $item.find('.regex_script_name').css('text-decoration-line') === 'line-through';
             let itemEnabled = true;
 
-            if ($item.hasClass('disabled') || isStrike) {
-                itemEnabled = false;
-            } else if ($toggle.length) {
+            if ($item.hasClass('disabled') \vert{}\vert{} isStrike) { itemEnabled = false; } else if ($toggle.length) {
                 if ($toggle.hasClass('disable_regex')) {
                     itemEnabled = !$toggle.is(':checked');
                 } else {
@@ -97,9 +114,9 @@ jQuery(async () => {
                 }
             }
 
-            const $group = $item.parent().closest('[class*="group"], .inline-drawer');
+            const $group =$item.parent().closest('[class*="group"], .inline-drawer');
             if ($group.length) {
-                const $gToggle = $group.children().first().find('input[type="checkbox"]').first();
+                const $gToggle =$group.children().first().find('input[type="checkbox"]').first();
                 if ($gToggle.length && !$gToggle.is(':checked')) {
                     itemEnabled = false;
                 }
@@ -154,6 +171,80 @@ jQuery(async () => {
         });
     }
 
+    const IGNORED_HTML_TAGS = new Set([
+        'br', 'hr', 'p', 'span', 'div', 'em', 'i', 'b', 'strong', 'u', 's',
+        'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'li', 'a', 'img',
+        'table', 'thead', 'tbody', 'tr', 'th', 'td', 'pre', 'code', 'blockquote',
+        'style', 'script', 'html', 'head', 'body', 'meta', 'link', 'title',
+        'summary', 'svg', 'path', 'button', 'input', 'textarea', 'select', 'option', 'label',
+        'statusplaceholderimpl'
+    ]);
+
+    function scanChatTags() {
+        const { chat } = SillyTavern.getContext();
+        const messages = Array.isArray(chat) ? chat.filter(m => !m.is_system) : [];
+        const activeScripts = getActiveRegexScripts();
+        const tagMap = new Map();
+
+        const recordTag = (type, rawName) => {
+            const lower = rawName.toLowerCase();
+            if (type === 'angle' && IGNORED_HTML_TAGS.has(lower)) return;
+            const key = `${type}:${lower}`;
+            if (!tagMap.has(key)) {
+                tagMap.set(key, {
+                    key,
+                    type,
+                    name: rawName,
+                    lower,
+                    display: type === 'angle' ? `<${rawName}>` : `[${rawName}]`,
+                    count: 0,
+                    matchedRegex: null
+                });
+            }
+            tagMap.get(key).count += 1;
+        };
+
+        messages.forEach(m => {
+            const text = (m.mes || '').replace(/```[\s\S]*?```/g, '');
+
+            const angleRegex = /<\/?([a-zA-Z\u4e00-\u9fa5][a-zA-Z0-9_\-\u4e00-\u9fa5]*)(?:\s[^<>]*)?>/g;
+            let match;
+            while ((match = angleRegex.exec(text)) !== null) {
+                recordTag('angle', match[1]);
+            }
+
+            const bracketRegex = /\[\/?([a-zA-Z\u4e00-\u9fa5][a-zA-Z0-9_\-\u4e00-\u9fa5]*)(?:=[^\]]*)?\](?!\()/g;
+            while ((match = bracketRegex.exec(text)) !== null) {
+                recordTag('bracket', match[1]);
+            }
+        });
+
+        tagMap.forEach(item => {
+            const nameEsc = escapeRegExp(item.name);
+            const patternCheck = item.type === 'angle'
+                ? new RegExp(`<\\s*${nameEsc}\\b`, 'i')
+                : new RegExp(`\\\\?\\[\\s*${nameEsc}\\b`, 'i');
+
+            const matched = activeScripts.find(s => patternCheck.test(s.findRegex));
+            if (matched) {
+                item.matchedRegex = matched;
+            }
+
+            if (!settings.tagActions[item.key]) {
+                if (matched) {
+                    const isBeautify = /```html/i.test(matched.replaceString || '');
+                    settings.tagActions[item.key] = isBeautify ? 'keep' : 'collapse';
+                } else if (['content', 'story', 'text', 'output', 'response', 'novel', 'chapter'].includes(item.lower)) {
+                    settings.tagActions[item.key] = 'unwrap';
+                } else {
+                    settings.tagActions[item.key] = 'collapse';
+                }
+            }
+        });
+
+        return Array.from(tagMap.values()).sort((a, b) => b.count - a.count);
+    }
+
     function parseRegexString(regexStr) {
         const match = regexStr.match(/^\/([\s\S]+)\/([gimsuy]*)$/);
         if (match) {
@@ -173,13 +264,80 @@ jQuery(async () => {
         });
     }
 
-    function parseMessage(rawText, isMarkdownExport = false) {
+    function applySingleTagRule(text, item, action, collapsedBlocks, isMarkdownExport) {
+        const nameEsc = escapeRegExp(item.name);
+
+        if (item.type === 'angle') {
+            if (action === 'unwrap') {
+                const openTag = new RegExp(`<${nameEsc}\\b[^>]*>\\s*`, 'gi');
+                const closeTag = new RegExp(`\\s*<\\/${nameEsc}>`, 'gi');
+                return text.replace(openTag, '').replace(closeTag, '');
+            }
+            const pairRegex = new RegExp(`<${nameEsc}\\b[^>]*>([\\s\\S]*?)<\\/${nameEsc}>\\s*`, 'gi');
+            text = text.replace(pairRegex, (matched) => {
+                if (action === 'collapse' && !isMarkdownExport && matched.trim()) {
+                    collapsedBlocks.push({
+                        title: `标签内容：<${escapeHtml(item.name)}>`,
+                        content: escapeHtml(matched.trim())
+                    });
+                }
+                return '';
+            });
+            const unclosedRegex = new RegExp(`<${nameEsc}\\b[^>]*>[\\s\\S]*$`, 'gi');
+            text = text.replace(unclosedRegex, (matched) => {
+                if (action === 'collapse' && !isMarkdownExport && matched.trim()) {
+                    collapsedBlocks.push({
+                        title: `标签内容：<${escapeHtml(item.name)}>`,
+                        content: escapeHtml(matched.trim())
+                    });
+                }
+                return '';
+            });
+            return text;
+        } else {
+            if (action === 'unwrap') {
+                const openTag = new RegExp(`\\[${nameEsc}(?:=[^\\]]*)?\\]\\s*`, 'gi');
+                const closeTag = new RegExp(`\\s*\\[\\/${nameEsc}\\]`, 'gi');
+                return text.replace(openTag, '').replace(closeTag, '');
+            }
+            const pairRegex = new RegExp(`\\[${nameEsc}(?:=[^\\]]*)?\\]([\\s\\S]*?)\\[\\/${nameEsc}\\]\\s*`, 'gi');
+            text = text.replace(pairRegex, (matched) => {
+                if (action === 'collapse' && !isMarkdownExport && matched.trim()) {
+                    collapsedBlocks.push({
+                        title: `标签内容：[${escapeHtml(item.name)}]`,
+                        content: escapeHtml(matched.trim())
+                    });
+                }
+                return '';
+            });
+            const unclosedRegex = new RegExp(`\\[${nameEsc}(?:=[^\\]]*)?\\][\\s\\S]*$`, 'gi');
+            text = text.replace(unclosedRegex, (matched) => {
+                if (action === 'collapse' && !isMarkdownExport && matched.trim()) {
+                    collapsedBlocks.push({
+                        title: `标签内容：[${escapeHtml(item.name)}]`,
+                        content: escapeHtml(matched.trim())
+                    });
+                }
+                return '';
+            });
+            return text;
+        }
+    }
+
+    function parseMessage(rawText, isMarkdownExport = false, scannedTags = []) {
         let text = rawText || '';
         const collapsedBlocks = [];
         const widgets = [];
 
         text = text.replace(/<StatusPlaceHolderImpl\s*\/?>/gi, '');
         text = extractHtmlWidgets(text, widgets);
+
+        scannedTags.forEach(item => {
+            const action = settings.tagActions[item.key] || 'keep';
+            if (action === 'unwrap' || action === 'strip') {
+                text = applySingleTagRule(text, item, action, collapsedBlocks, isMarkdownExport);
+            }
+        });
 
         const activeScripts = getActiveRegexScripts();
         activeScripts.forEach(script => {
@@ -200,7 +358,7 @@ jQuery(async () => {
                             rendered = rendered.replace(/\$(\d+)/g, (_, n) => args[Number(n)] ?? '');
                             return rendered;
                         } else {
-                            if (!isMarkdownExport && settings.keepCollapsedInHtml && matched.trim()) {
+                            if (!isMarkdownExport && matched.trim()) {
                                 collapsedBlocks.push({
                                     title: `正则剥离：${escapeHtml(script.scriptName || '未命名规则')}`,
                                     content: escapeHtml(matched.trim())
@@ -217,25 +375,10 @@ jQuery(async () => {
             }
         });
 
-        const tagList = (settings.customTags || '')
-            .split(/[,，\s]+/)
-            .map(t => t.trim().replace(/[<>\/]/g, ''))
-            .filter(Boolean);
-
-        tagList.forEach(tag => {
-            try {
-                const tagRegex = new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?<\\/${tag}>\\s*`, 'gi');
-                text = text.replace(tagRegex, (matched) => {
-                    if (!isMarkdownExport && settings.keepCollapsedInHtml && matched.trim()) {
-                        collapsedBlocks.push({
-                            title: `标签内容：<${escapeHtml(tag)}>`,
-                            content: escapeHtml(matched.trim())
-                        });
-                    }
-                    return '';
-                });
-            } catch (e) {
-                console.warn('[PrettyChatExport] Tag parse error:', tag, e);
+        scannedTags.forEach(item => {
+            const action = settings.tagActions[item.key] || 'keep';
+            if (action === 'collapse') {
+                text = applySingleTagRule(text, item, 'collapse', collapsedBlocks, isMarkdownExport);
             }
         });
 
@@ -281,13 +424,14 @@ jQuery(async () => {
             toastr.warning('当前没有可导出的聊天记录');
             return;
         }
+        const scannedTags = scanChatTags();
         const messages = chat.filter(m => !m.is_system);
         const dateStr = new Date().toISOString().slice(0, 10);
 
         const bodyHtml = messages.map(m => {
             const isUser = Boolean(m.is_user);
             const sender = escapeHtml(m.name || (isUser ? name1 : name2));
-            const { cleanText, collapsedBlocks, widgets } = parseMessage(m.mes, false);
+            const { cleanText, collapsedBlocks, widgets } = parseMessage(m.mes, false, scannedTags);
 
             const detailsHtml = collapsedBlocks.map(b =>
                 `<details><summary>${b.title}</summary><pre>${b.content}</pre></details>`
@@ -391,6 +535,7 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
             toastr.warning('当前没有可导出的聊天记录');
             return;
         }
+        const scannedTags = scanChatTags();
         const messages = chat.filter(m => !m.is_system);
         const dateStr = new Date().toISOString().slice(0, 10);
 
@@ -403,7 +548,7 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
         messages.forEach(m => {
             const isUser = Boolean(m.is_user);
             const sender = m.name || (isUser ? name1 : name2);
-            const { cleanText } = parseMessage(m.mes, true);
+            const { cleanText } = parseMessage(m.mes, true, scannedTags);
             const stripped = cleanText.replace(/__PCE_WIDGET_\d+__/g, '').trim();
             if (stripped) {
                 mdLines.push(`### **${sender}**\n\n${stripped}\n\n---\n`);
@@ -411,6 +556,48 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
         });
 
         downloadFile(`${name2}_${dateStr}.md`, mdLines.join('\n'), 'text/markdown;charset=utf-8');
+    }
+
+    function renderTagManagerList(containerSelector) {
+        const container = $(containerSelector);
+        if (!container.length) return;
+        const tags = scanChatTags();
+        saveSettings();
+
+        if (tags.length === 0) {
+            container.html('<div style="opacity:0.6;font-size:12px;">当前会话未检测到特殊 XML 或 [伪XML] 标签</div>');
+            return;
+        }
+
+        const html = tags.map(t => {
+            const curAction = settings.tagActions[t.key] || 'keep';
+            const regexHint = t.matchedRegex
+                ? `<span style="color:#409eff;font-size:11px;margin-left:4px;" title="关联正则: ${escapeHtml(t.matchedRegex.scriptName)}">[关联: ${escapeHtml(t.matchedRegex.scriptName)}]</span>`
+                : '';
+            return `
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0;border-bottom:1px dashed var(--SmartThemeBorderColor);">
+                <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;" title="${escapeHtml(t.display)}">
+                    <code>${escapeHtml(t.display)}</code> <span style="opacity:0.65;">(${t.count}次)</span>${regexHint}
+                </div>
+                <select class="text_pole pce-tag-action-sel" data-key="${escapeHtml(t.key)}" style="width:auto;min-width:136px;padding:2px 6px;font-size:12px;margin:0;">
+                    <option value="unwrap" ${curAction === 'unwrap' ? 'selected' : ''}>1. 仅去标签保留正文</option>
+                    <option value="collapse" ${curAction === 'collapse' ? 'selected' : ''}>2. 折叠保留内容</option>
+                    <option value="strip" ${curAction === 'strip' ? 'selected' : ''}>3. 彻底删除整块</option>
+                    <option value="keep" ${curAction === 'keep' ? 'selected' : ''}>4. 保持原样</option>
+                </select>
+            </div>`;
+        }).join('');
+
+        container.html(html);
+
+        container.find('.pce-tag-action-sel').on('change', function () {
+            const key = $(this).data('key');
+            const val = $(this).val();
+            settings.tagActions[key] = val;
+            saveSettings();
+            renderTagManagerList('#pce_panel_tag_list');
+            renderTagManagerList('#pce_popup_tag_list');
+        });
     }
 
     function renderRegexCheckboxes(containerSelector) {
@@ -428,7 +615,7 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
             const tagBadge = isBeautify
                 ? '<span style="color:#409eff;font-size:11px;">[美化]</span>'
                 : '<span style="color:#e6a23c;font-size:11px;">[清洗]</span>';
-            const preview = escapeHtml(s.findRegex.slice(0, 28)) + (s.findRegex.length > 28 ? '...' : '');
+            const preview = escapeHtml(s.findRegex.slice(0, 26)) + (s.findRegex.length > 26 ? '...' : '');
             return `
             <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;margin:4px 0;cursor:pointer;" title="${escapeHtml(s.findRegex)}">
                 <input type="checkbox" class="pce-regex-cb" data-id="${escapeHtml(scriptKey)}" ${checked}>
@@ -530,20 +717,19 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
             </select>
         </div>
         <div style="margin-bottom:10px;">
-            <div style="font-weight:bold;margin-bottom:4px;">2. 自定义过滤 XML/HTML 标签（逗号分隔）</div>
-            <input type="text" id="${prefix}_custom_tags" class="text_pole" placeholder="例如：think, details, recall, supplement" value="${escapeHtml(settings.customTags)}">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                <span style="font-weight:bold;">2. 会话标签扫描与独立策略（&lt;tag&gt; / [TAG]）</span>
+                <button id="${prefix}_scan_tags" class="menu_button" style="padding:2px 8px;font-size:12px;white-space:nowrap;flex-shrink:0;">扫描标签</button>
+            </div>
+            <div id="${prefix}_tag_list" style="max-height:170px;overflow-y:auto;border:1px solid var(--SmartThemeBorderColor);padding:6px;border-radius:4px;"></div>
         </div>
-        <div style="margin-bottom:10px;">
+        <div style="margin-bottom:12px;">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
                 <span style="font-weight:bold;">3. 同步应用当前启用的 Regex 规则</span>
-                <button id="${prefix}_refresh_regex" class="menu_button" style="padding:2px 8px;font-size:12px;white-space:nowrap;flex-shrink:0;">刷新列表</button>
+                <button id="${prefix}_refresh_regex" class="menu_button" style="padding:2px 8px;font-size:12px;white-space:nowrap;flex-shrink:0;">刷新正则</button>
             </div>
-            <div id="${prefix}_regex_list" style="max-height:150px;overflow-y:auto;border:1px solid var(--SmartThemeBorderColor);padding:6px;border-radius:4px;"></div>
-        </div>
-        <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;margin-bottom:12px;cursor:pointer;">
-            <input type="checkbox" id="${prefix}_keep_collapsed" ${settings.keepCollapsedInHtml ? 'checked' : ''}>
-            <span>在导出的 HTML 中用折叠框保留被剥离的标签/变量内容（取消则彻底删除）</span>
-        </label>`;
+            <div id="${prefix}_regex_list" style="max-height:140px;overflow-y:auto;border:1px solid var(--SmartThemeBorderColor);padding:6px;border-radius:4px;"></div>
+        </div>`;
     }
 
     function bindFilterControlEvents(prefix) {
@@ -554,24 +740,15 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
             $(`#${other}_widget_mode`).val(settings.htmlWidgetMode);
         });
 
-        $(`#${prefix}_custom_tags`).on('input', function () {
-            settings.customTags = $(this).val();
-            saveSettings();
-            const other = prefix === 'pce_panel' ? 'pce_popup' : 'pce_panel';
-            $(`#${other}_custom_tags`).val(settings.customTags);
-        });
-
-        $(`#${prefix}_keep_collapsed`).on('change', function () {
-            settings.keepCollapsedInHtml = $(this).is(':checked');
-            saveSettings();
-            const other = prefix === 'pce_panel' ? 'pce_popup' : 'pce_panel';
-            $(`#${other}_keep_collapsed`).prop('checked', settings.keepCollapsedInHtml);
+        $(`#${prefix}_scan_tags`).on('click', () => {
+            renderTagManagerList(`#${prefix}_tag_list`);
         });
 
         $(`#${prefix}_refresh_regex`).on('click', () => {
             renderRegexCheckboxes(`#${prefix}_regex_list`);
         });
 
+        renderTagManagerList(`#${prefix}_tag_list`);
         renderRegexCheckboxes(`#${prefix}_regex_list`);
     }
 
