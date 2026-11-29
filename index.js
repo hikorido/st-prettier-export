@@ -32,6 +32,7 @@ jQuery(async () => {
         exportIncludeUser: true,
         htmlShowToc: true,
         htmlShowLayerDivider: true,
+        htmlShowAvatar: false,
         htmlDefaultTheme: 'light',
         htmlFontMode: 'tavern',
         htmlFallbackFont: DEFAULT_FALLBACK_FONT,
@@ -1123,8 +1124,70 @@ jQuery(async () => {
         return `${fmtNum(first.layerNum)} – ${fmtNum(last.layerNum)} (已选 ${nums.length} 层)`;
     }
 
-    function exportAsHtml() {
-        const { chat, name1, name2 } = SillyTavern.getContext();
+    function resolveAvatarUrlForMessage(m, ctx) {
+        if (!m) return '';
+        if (m.force_avatar) return String(m.force_avatar).trim();
+
+        const isUser = Boolean(m.is_user);
+        const thumb = typeof ctx?.getThumbnailUrl === 'function' ? ctx.getThumbnailUrl.bind(ctx) : null;
+
+        if (isUser) {
+            const persona = ctx?.chatMetadata?.persona;
+            if (persona) {
+                return thumb ? thumb('persona', persona) : `User Avatars/${encodeURIComponent(persona)}`;
+            }
+            const selectedUserImg = document.querySelector('#user_avatar_block .avatar-container.selected img')?.getAttribute('src');
+            if (selectedUserImg) return selectedUserImg;
+            const chatUserImg = document.querySelector('#chat .mes[is_user="true"] .avatar img')?.getAttribute('src');
+            return chatUserImg || '';
+        }
+
+        if (m.original_avatar) {
+            return thumb ? thumb('avatar', m.original_avatar) : `characters/${encodeURIComponent(m.original_avatar)}`;
+        }
+        if (ctx?.groupId && m.name && Array.isArray(ctx?.characters)) {
+            const matched = ctx.characters.find(c => c?.name === m.name && c?.avatar && c.avatar !== 'none');
+            if (matched) {
+                return thumb ? thumb('avatar', matched.avatar) : `characters/${encodeURIComponent(matched.avatar)}`;
+            }
+        }
+        const charIdx = ctx?.characterId;
+        const activeChar = charIdx !== undefined && charIdx !== null ? ctx?.characters?.[Number(charIdx)] : null;
+        if (activeChar?.avatar && activeChar.avatar !== 'none') {
+            return thumb ? thumb('avatar', activeChar.avatar) : `characters/${encodeURIComponent(activeChar.avatar)}`;
+        }
+        return document.querySelector('#chat .mes[is_user="false"] .avatar img')?.getAttribute('src') || '';
+    }
+
+    async function fetchAvatarDataUrl(url, cache) {
+        const cleanUrl = String(url || '').trim();
+        if (!cleanUrl) return '';
+        if (/^data:image\//i.test(cleanUrl)) return cleanUrl;
+        if (cache.has(cleanUrl)) return cache.get(cleanUrl);
+
+        let result = '';
+        try {
+            const resp = await fetch(cleanUrl, { credentials: 'same-origin' });
+            if (resp.ok) {
+                const blob = await resp.blob();
+                if (blob && blob.size > 0) {
+                    result = await new Promise(resolve => {
+                        const reader = new FileReader();
+                        reader.onload = () => resolve(String(reader.result || ''));
+                        reader.onerror = () => resolve('');
+                        reader.readAsDataURL(blob);
+                    });
+                }
+            }
+        } catch (e) {}
+
+        cache.set(cleanUrl, result);
+        return result;
+    }
+
+    async function exportAsHtml() {
+        const ctx = SillyTavern.getContext();
+        const { chat, name1, name2 } = ctx;
         if (!chat || chat.length === 0) {
             toastr.warning('当前没有可导出的聊天记录');
             return;
@@ -1141,12 +1204,15 @@ jQuery(async () => {
 
         const showToc = settings.htmlShowToc !== false;
         const showLayerDivider = settings.htmlShowLayerDivider !== false;
+        const showAvatar = settings.htmlShowAvatar === true;
         const isDefaultDark = settings.htmlDefaultTheme === 'dark';
         const { bodyFontFamily, importedCss } = buildHtmlFontConfig();
         const safeImportedCss = importedCss ? importedCss.replace(/<\/style>/gi, '') : '';
+        const avatarCache = new Map();
 
-        selectedLayers.forEach(layer => {
-            const msgsHtml = layer.messages.map(m => {
+        for (const layer of selectedLayers) {
+            const msgHtmlList = [];
+            for (const m of layer.messages) {
                 const isUser = Boolean(m.is_user);
                 const sender = escapeHtml(m.name || (isUser ? name1 : name2));
                 const { cleanText, collapsedBlocks, widgets } = parseMessage(m.mes, false, scanState);
@@ -1156,16 +1222,26 @@ jQuery(async () => {
                 ).join('');
 
                 const contentHtml = formatContentWithWidgets(cleanText, widgets);
-                if (!detailsHtml && !contentHtml) return '';
+                if (!detailsHtml && !contentHtml) continue;
                 exportedMsgCount += 1;
 
-                return `
+                let avatarHtml = '';
+                if (showAvatar) {
+                    const avatarUrl = resolveAvatarUrlForMessage(m, ctx);
+                    const dataUrl = await fetchAvatarDataUrl(avatarUrl, avatarCache);
+                    if (dataUrl) {
+                        avatarHtml = `<img class="role-avatar" src="${escapeAttr(dataUrl)}" alt="${sender}">`;
+                    }
+                }
+
+                msgHtmlList.push(`
                 <article class="msg ${isUser ? 'user' : 'char'}">
-                    <div class="role">${sender}</div>
+                    <div class="role">${avatarHtml}<span>${sender}</span></div>
                     ${detailsHtml}
                     <div class="content">${contentHtml}</div>
-                </article>`;
-            }).filter(Boolean).join('\n');
+                </article>`);
+            }
+            const msgsHtml = msgHtmlList.join('\n');
 
             if (msgsHtml) {
                 const turnLabel = layer.isOpening ? '开场白' : `第 ${layer.layerNum} 层`;
@@ -1179,7 +1255,7 @@ jQuery(async () => {
                     html: `<section class="turn" id="layer-${layer.layerNum}" data-layer="${layer.layerNum}" data-label="${escapeAttr(turnLabel)}">${dividerHtml}${msgsHtml}</section>`
                 });
             }
-        });
+        }
 
         if (renderedTurns.length === 0) {
             toastr.warning('过滤后没有可导出的内容');
@@ -1326,7 +1402,8 @@ header h1 { margin: 0 0 6px; font-size: 24px; font-weight: normal; }
 .turn-divider::before, .turn-divider::after { content: ""; flex: 1; height: 1px; background: var(--border); }
 .msg { margin-bottom: 24px; }
 .msg:last-child { margin-bottom: 0; }
-.role { font-size: 12px; letter-spacing: 0.08em; color: var(--muted); margin-bottom: 8px; font-family: sans-serif; font-weight: 600; }
+.role { display: flex; align-items: center; gap: 8px; font-size: 12px; letter-spacing: 0.08em; color: var(--muted); margin-bottom: 8px; font-family: sans-serif; font-weight: 600; }
+.role-avatar { width: 26px; height: 26px; border-radius: 50%; object-fit: cover; border: 1px solid var(--border); flex-shrink: 0; }
 .msg.user { background: var(--user-bg); padding: 16px 20px; border-left: 2px solid var(--text); }
 .content p { margin: 0 0 1em; }
 .content p:last-child { margin-bottom: 0; }
@@ -1898,6 +1975,7 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
         const includeUser = settings.exportIncludeUser !== false;
         const showToc = settings.htmlShowToc !== false;
         const showDivider = settings.htmlShowLayerDivider !== false;
+        const showAvatar = settings.htmlShowAvatar === true;
         const defaultTheme = settings.htmlDefaultTheme === 'dark' ? 'dark' : 'light';
         const fontMode = settings.htmlFontMode === 'custom' ? 'custom' : 'tavern';
         const fallbackFont = settings.htmlFallbackFont ?? DEFAULT_FALLBACK_FONT;
@@ -1991,6 +2069,10 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
                     <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px;">
                         <input type="checkbox" id="${prefix}_html_show_divider" ${showDivider ? 'checked' : ''}>
                         <span>显示层数分隔线（第 X 层）</span>
+                    </label>
+                    <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px;">
+                        <input type="checkbox" id="${prefix}_html_show_avatar" ${showAvatar ? 'checked' : ''}>
+                        <span>包含角色头像（内嵌离线）</span>
                     </label>
                 </div>
                 <div class="pce-setting-row">
@@ -2194,6 +2276,12 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
             settings.htmlShowLayerDivider = $(this).is(':checked');
             saveSettings();
             $(`#${other}_html_show_divider`).prop('checked', settings.htmlShowLayerDivider);
+        });
+
+        $(`#${prefix}_html_show_avatar`).on('change', function () {
+            settings.htmlShowAvatar = $(this).is(':checked');
+            saveSettings();
+            $(`#${other}_html_show_avatar`).prop('checked', settings.htmlShowAvatar);
         });
 
         $(`#${prefix}_html_default_theme`).on('change', function () {
