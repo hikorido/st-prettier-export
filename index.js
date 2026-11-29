@@ -238,10 +238,11 @@ jQuery(async () => {
     }
 
     function isPromptOnlyOrDepthLimited(s) {
-        const isPromptOnly = s.promptOnly === true && s.markdownOnly !== true;
-        const hasMinDepth = s.minDepth !== undefined && s.minDepth !== null && s.minDepth !== '';
-        const hasMaxDepth = s.maxDepth !== undefined && s.maxDepth !== null && s.maxDepth !== '';
-        return isPromptOnly || hasMinDepth || hasMaxDepth;
+        const isBeautify = /```html/i.test(s.replaceString || '');
+        if (isBeautify || s.markdownOnly === true) {
+            return false;
+        }
+        return s.promptOnly === true;
     }
 
     function countRegexHits(regexStr, messages) {
@@ -915,11 +916,11 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
             const prefixMark = depth > 0 ? '<span style="opacity:0.55;margin-right:3px;">↳</span>' : '';
 
             return `
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0;${indentStyle}border-bottom:1px dashed var(--SmartThemeBorderColor);">
-                <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;" title="${escapeHtml(t.display)}">
-                    ${prefixMark}<code>${escapeHtml(t.display)}</code> <span style="opacity:0.65;">(${t.count}次)</span>${childHint}
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:5px 0;${indentStyle}border-bottom:1px dashed var(--SmartThemeBorderColor);">
+                <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;" title="${escapeHtml(t.display)}">
+                    ${prefixMark}<code>${escapeHtml(t.display)}</code> <span style="opacity:0.65;font-size:12px;">(${t.count}次)</span>${childHint}
                 </div>
-                <select class="text_pole pce-tag-action-sel" data-key="${escapeHtml(t.key)}" data-user-only="${t.isUserOnly ? '1' : '0'}" style="width:auto;min-width:136px;padding:2px 6px;font-size:12px;margin:0;flex-shrink:0;">
+                <select class="text_pole pce-tag-action-sel" data-key="${escapeHtml(t.key)}" data-user-only="${t.isUserOnly ? '1' : '0'}" style="width:auto;min-width:142px;padding:3px 6px;font-size:13px;margin:0;flex-shrink:0;">
                     <option value="unwrap" ${curAction === 'unwrap' ? 'selected' : ''}>1. 仅去标签保留正文</option>
                     <option value="collapse" ${curAction === 'collapse' ? 'selected' : ''}>2. 折叠保留内容</option>
                     <option value="strip" ${curAction === 'strip' ? 'selected' : ''}>3. 彻底删除整块</option>
@@ -983,11 +984,11 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
                   `;
 
             return `
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0;border-bottom:1px dashed var(--SmartThemeBorderColor);">
-                <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;" title="${escapeHtml(s.findRegex)}">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:5px 0;border-bottom:1px dashed var(--SmartThemeBorderColor);">
+                <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;" title="${escapeHtml(s.findRegex)}">
                     ${scopeTag}${typeBadge} <span>${escapeHtml(s.scriptName || '未命名')}</span>${tagBadge}${hitHint}
                 </div>
-                <select class="text_pole pce-rule-action-sel" data-key="${escapeHtml(s.ruleKey)}" data-scope="${escapeHtml(s.scope)}" style="width:auto;min-width:136px;padding:2px 6px;font-size:12px;margin:0;flex-shrink:0;">
+                <select class="text_pole pce-rule-action-sel" data-key="${escapeHtml(s.ruleKey)}" data-scope="${escapeHtml(s.scope)}" style="width:auto;min-width:142px;padding:3px 6px;font-size:13px;margin:0;flex-shrink:0;">
                     ${optionsHtml}
                 </select>
             </div>`;
@@ -998,11 +999,11 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
         const buildGroupHtml = (title, count, bodyHtml, openByDefault = true, badge = '') => {
             if (!bodyHtml) return '';
             return `
-            <details ${openByDefault ? 'open' : ''} style="margin-bottom:8px;border:1px solid var(--SmartThemeBorderColor);border-radius:4px;padding:4px 8px;">
-                <summary style="cursor:pointer;font-size:12px;font-weight:bold;user-select:none;padding:2px 0;">
-                    ${escapeHtml(title)} <span style="opacity:0.6;font-weight:normal;">(${count})</span>${badge}
+            <details ${openByDefault ? 'open' : ''} style="border:1px solid var(--SmartThemeBorderColor);border-radius:6px;padding:6px 10px;">
+                <summary style="cursor:pointer;font-size:13px;font-weight:bold;user-select:none;padding:2px 0;">
+                    ${escapeHtml(title)} <span style="opacity:0.65;font-weight:normal;">(${count})</span>${badge}
                 </summary>
-                <div style="margin-top:4px;">${bodyHtml}</div>
+                <div style="margin-top:6px;">${bodyHtml}</div>
             </details>`;
         };
 
@@ -1193,18 +1194,18 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
     function buildFilterControlsHtml(prefix) {
         return `
         <div style="margin-bottom:10px;">
-            <div style="font-weight:bold;margin-bottom:4px;">1. HTML 美化组件处理方式（<code>\`\`\`html</code> 卡片）</div>
+            <div style="font-weight:bold;margin-bottom:4px;">1. HTML 美化组件处理方式</div>
             <select id="${prefix}_widget_mode" class="text_pole">
                 <option value="render" ${settings.htmlWidgetMode === 'render' ? 'selected' : ''}>1. 保留并渲染美化（导出后可正常显示卡片样式）</option>
                 <option value="strip" ${settings.htmlWidgetMode === 'strip' ? 'selected' : ''}>2. 直接筛选掉（纯享小说文字版）</option>
             </select>
         </div>
         <div style="margin-bottom:12px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
                 <span style="font-weight:bold;">2. 会话内容过滤与美化规则（按来源分组）</span>
                 <button id="${prefix}_scan_rules" class="menu_button" style="padding:2px 8px;font-size:12px;white-space:nowrap;flex-shrink:0;">扫描 / 刷新</button>
             </div>
-            <div id="${prefix}_rules_list" style="max-height:280px;overflow-y:auto;border:1px solid var(--SmartThemeBorderColor);padding:6px;border-radius:4px;"></div>
+            <div id="${prefix}_rules_list" style="display:flex;flex-direction:column;gap:8px;"></div>
         </div>`;
     }
 
