@@ -11,7 +11,7 @@ import {
 import { scanChatState, parseMessage, formatContentWithWidgets } from './rules.js';
 import { syncExportRangeWithChat, getExportLayers, getLayerPreviewText, buildRangeLabel } from './range.js';
 
-function resolveAvatarUrlForMessage(m, ctx) {
+export function resolveAvatarUrlForMessage(m, ctx) {
     if (!m) return '';
     if (m.force_avatar) return String(m.force_avatar).trim();
 
@@ -46,7 +46,7 @@ function resolveAvatarUrlForMessage(m, ctx) {
     return document.querySelector('#chat .mes[is_user="false"] .avatar img')?.getAttribute('src') || '';
 }
 
-async function fetchAvatarDataUrl(url, cache) {
+export async function fetchAvatarDataUrl(url, cache) {
     const cleanUrl = String(url || '').trim();
     if (!cleanUrl) return '';
     if (/^data:image\//i.test(cleanUrl)) return cleanUrl;

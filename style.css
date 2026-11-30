@@ -31,3 +31,9 @@
 .pce-swatch-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; }
 .pce-swatch-chip { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; opacity: 0.92; }
 .pce-swatch-dot { display: inline-block; width: 13px; height: 13px; border-radius: 3px; border: 1px solid rgba(128,128,128,0.45); flex-shrink: 0; }
+.pce-fmt-switch { display: inline-flex; border: 1px solid var(--SmartThemeBorderColor); border-radius: 5px; overflow: hidden; background: rgba(0, 0, 0, 0.14); }
+.pce-fmt-btn { background: transparent; border: none; color: var(--SmartThemeBodyColor); padding: 2px 10px; font-size: 13px; font-weight: 600; opacity: 0.65; cursor: pointer; transition: opacity 0.15s, background 0.15s; }
+.pce-fmt-btn:hover { opacity: 0.9; }
+.pce-fmt-btn.active { opacity: 1; background: rgba(74, 158, 255, 0.22); }
+.pce-fmt-pane { display: none; }
+.pce-fmt-pane.active { display: block; }

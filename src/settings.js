@@ -4,6 +4,8 @@ export const EXT_PATH = `third-party/${EXT_NAME}`;
 export const DEFAULT_FALLBACK_FONT = '"KingHwaOldSong", "Noto Serif SC", "Songti SC", serif';
 export const DEFAULT_FALLBACK_FONT_IMPORT = '@import url("https://fontsapi.zeoseven.com/309/main/result.css");';
 
+export const PDF_FONT_MODES = ['tavern', 'kinghwa', 'serif', 'kai', 'fangsong', 'sans', 'custom'];
+
 export const defaultSettings = {
     showInWand: true,
     tagActions: {
@@ -40,7 +42,18 @@ export const defaultSettings = {
     htmlFontMode: 'tavern',
     htmlFallbackFont: DEFAULT_FALLBACK_FONT,
     htmlCustomFontImport: '',
-    htmlCustomFontFamily: ''
+    htmlCustomFontFamily: '',
+    pdfShowToc: true,
+    pdfShowAvatar: false,
+    pdfLayerDividerMode: 'layer',
+    pdfDefaultTheme: 'sepia',
+    pdfFontMode: 'tavern',
+    pdfFallbackFont: DEFAULT_FALLBACK_FONT,
+    pdfCustomFontImport: '',
+    pdfCustomFontFamily: '',
+    pdfCustomFontName: '',
+    pdfPageStructure: 'paged',
+    pdfCollapseMode: 'inline'
 };
 
 
@@ -57,6 +70,18 @@ export function initSettings() {
     merged.presetConfigs = Object.assign({}, merged.presetConfigs || {});
     if (!['layer', 'number', 'line', 'none'].includes(merged.htmlLayerDividerMode)) {
         merged.htmlLayerDividerMode = merged.htmlShowLayerDivider === false ? 'none' : 'layer';
+    }
+    if (!['layer', 'number', 'line', 'none'].includes(merged.pdfLayerDividerMode)) {
+        merged.pdfLayerDividerMode = 'layer';
+    }
+    if (!['paged', 'continuous'].includes(merged.pdfPageStructure)) {
+        merged.pdfPageStructure = 'paged';
+    }
+    if (!['hide', 'inline', 'appendix'].includes(merged.pdfCollapseMode)) {
+        merged.pdfCollapseMode = 'inline';
+    }
+    if (!PDF_FONT_MODES.includes(merged.pdfFontMode)) {
+        merged.pdfFontMode = 'tavern';
     }
     Object.assign(settings, merged);
     context.extensionSettings[EXT_NAME] = settings;

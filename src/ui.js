@@ -1,12 +1,20 @@
 import {
     DEFAULT_FALLBACK_FONT,
+    PDF_FONT_MODES,
     settings,
     saveSettings,
     getActivePresetInfo,
     syncPresetConfigs,
 } from './settings.js';
 import { escapeHtml, escapeAttr } from './utils.js';
-import { normalizeCustomFontImport, detectTavernFontInfo, resolveHmThemeFonts } from './fonts.js';
+import {
+    PDF_FONT_PRESETS,
+    normalizeCustomFontImport,
+    detectTavernFontInfo,
+    resolveHmThemeFonts,
+    saveCustomPdfFontFile,
+    clearCustomPdfFontFile,
+} from './fonts.js';
 import {
     HTML_THEME_PRESETS,
     normalizeHtmlThemeId,
@@ -34,6 +42,7 @@ import {
 } from './range.js';
 import { exportAsHtml } from './export-html.js';
 import { exportAsMarkdown } from './export-md.js';
+import { exportAsPdf } from './export-pdf.js';
 import { checkRemoteVersion, triggerExtensionUpdate } from './updater.js';
 
 function renderLayerPickerList(prefix, scanState, selectedSet) {
@@ -339,27 +348,27 @@ export function updateWandVisibility() {
 
 
 function refreshTavernFontUI(prefix) {
-    const $info = $(`#${prefix}_tavern_font_info`);
-    if (!$info.length) return;
+    const infoIds = [`#${prefix}_tavern_font_info`, `#${prefix}_pdf_tavern_font_info`];
     const render = () => {
         const info = detectTavernFontInfo();
-        $info.html(
+        const html =
             `<div>检测到当前酒馆字体：<b>${escapeHtml(info.primaryFont)}</b></div>` +
-            `<div style="opacity:0.78;">来源：${escapeHtml(info.sourceLabel)}</div>`
-        );
+            `<div style="opacity:0.78;">来源：${escapeHtml(info.sourceLabel)}</div>`;
+        infoIds.forEach(sel => {
+            const $el = $(sel);
+            if ($el.length) $el.html(html);
+        });
     };
     render();
     resolveHmThemeFonts().then(overlay => {
-        if (overlay && $(`#${prefix}_tavern_font_info`).length) {
+        if (overlay) {
             render();
         }
     }).catch(() => {});
 }
 
-function refreshThemePreviewUI(prefix) {
-    const $box = $(`#${prefix}_theme_preview_box`);
+function renderSingleThemePreviewBox($box, themeId, redetectBtnId, onRedetect) {
     if (!$box.length) return;
-    const themeId = normalizeHtmlThemeId(settings.htmlDefaultTheme);
     const preset = HTML_THEME_PRESETS.find(t => t.id === themeId);
     let vars;
     let headerHtml = '';
@@ -370,7 +379,7 @@ function refreshThemePreviewUI(prefix) {
         headerHtml = `
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
                 <span>已读取当前酒馆配色（<b>${detected.isDark ? '深色系' : '浅色系'}</b>）</span>
-                <button type="button" id="${prefix}_redetect_theme" class="menu_button" style="padding:2px 6px;font-size:13px;white-space:nowrap;">重新检测</button>
+                <button type="button" id="${redetectBtnId}" class="menu_button" style="padding:2px 6px;font-size:13px;white-space:nowrap;">重新检测</button>
             </div>`;
     } else {
         vars = (preset && preset.vars) || HTML_THEME_PRESETS.find(t => t.id === 'light').vars;
@@ -388,12 +397,28 @@ function refreshThemePreviewUI(prefix) {
 
     $box.html(`${headerHtml}<div class="pce-swatch-row">${chips}</div>`);
     if (themeId === 'tavern') {
-        const other = prefix === 'pce_panel' ? 'pce_popup' : 'pce_panel';
-        $(`#${prefix}_redetect_theme`).on('click', () => {
-            refreshThemePreviewUI(prefix);
-            refreshThemePreviewUI(other);
-        });
+        $(`#${redetectBtnId}`).on('click', onRedetect);
     }
+}
+
+function refreshThemePreviewUI(prefix) {
+    const other = prefix === 'pce_panel' ? 'pce_popup' : 'pce_panel';
+    const onRedetect = () => {
+        refreshThemePreviewUI(prefix);
+        refreshThemePreviewUI(other);
+    };
+    renderSingleThemePreviewBox(
+        $(`#${prefix}_theme_preview_box`),
+        normalizeHtmlThemeId(settings.htmlDefaultTheme),
+        `${prefix}_redetect_theme`,
+        onRedetect
+    );
+    renderSingleThemePreviewBox(
+        $(`#${prefix}_pdf_theme_preview_box`),
+        normalizeHtmlThemeId(settings.pdfDefaultTheme || 'sepia'),
+        `${prefix}_pdf_redetect_theme`,
+        onRedetect
+    );
 }
 
 function buildFilterControlsHtml(prefix, options = {}) {
@@ -414,6 +439,28 @@ function buildFilterControlsHtml(prefix, options = {}) {
     const fallbackFont = settings.htmlFallbackFont ?? DEFAULT_FALLBACK_FONT;
     const customImport = settings.htmlCustomFontImport || '';
     const customFamily = settings.htmlCustomFontFamily || '';
+
+    const pdfShowToc = settings.pdfShowToc !== false;
+    const pdfShowAvatar = settings.pdfShowAvatar === true;
+    const pdfDividerMode = ['layer', 'number', 'line', 'none'].includes(settings.pdfLayerDividerMode)
+        ? settings.pdfLayerDividerMode
+        : 'layer';
+    const pdfPageStructure = settings.pdfPageStructure === 'continuous' ? 'continuous' : 'paged';
+    const pdfCollapseMode = ['hide', 'inline', 'appendix'].includes(settings.pdfCollapseMode)
+        ? settings.pdfCollapseMode
+        : 'inline';
+    const pdfDefaultTheme = normalizeHtmlThemeId(settings.pdfDefaultTheme || 'sepia');
+    const pdfThemeOptionsHtml = HTML_THEME_PRESETS.map(t =>
+        `<option value="${escapeAttr(t.id)}" ${pdfDefaultTheme === t.id ? 'selected' : ''}>${escapeHtml(t.label)}</option>`
+    ).join('');
+    const pdfFontMode = PDF_FONT_MODES.includes(settings.pdfFontMode) ? settings.pdfFontMode : 'tavern';
+    const pdfFontOptionsHtml = PDF_FONT_PRESETS.map(p =>
+        `<option value="${escapeAttr(p.id)}" ${pdfFontMode === p.id ? 'selected' : ''}>${escapeHtml(p.label)}</option>`
+    ).join('');
+    const pdfFallbackFont = settings.pdfFallbackFont ?? DEFAULT_FALLBACK_FONT;
+    const pdfCustomImport = settings.pdfCustomFontImport || '';
+    const pdfCustomFamily = settings.pdfCustomFontFamily || '';
+    const pdfCustomFontName = settings.pdfCustomFontName || '';
 
     const panelOnlySettingsHtml = isPanel ? `
         <div class="pce-setting-card" style="padding:6px 8px;">
@@ -491,74 +538,169 @@ function buildFilterControlsHtml(prefix, options = {}) {
         </div>
 
         <div class="pce-setting-card">
-            <div class="pce-setting-title">
-                <span>HTML 美化选项</span>
-            </div>
-            <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:10px;">
-                <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:15px;">
-                    <input type="checkbox" id="${prefix}_html_show_toc" ${showToc ? 'checked' : ''}>
-                    <span>生成层数跳转目录</span>
-                </label>
-                <div id="${prefix}_dot_rail_opt" style="display:${showToc ? 'flex' : 'none'};align-items:center;gap:6px;flex-wrap:wrap;padding-left:20px;font-size:14px;">
-                    <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;cursor:pointer;">
-                        <input type="checkbox" id="${prefix}_html_enable_dot_rail" ${enableDotRail ? 'checked' : ''}>
-                        <span>当视口宽度 ≥</span>
-                    </label>
-                    <input type="number" id="${prefix}_html_dot_rail_width" class="text_pole" style="width:66px;padding:2px 6px;margin:0;text-align:center;font-size:13px;" min="480" max="3840" step="20" value="${dotRailMinWidth}">
-                    <span>px 时启用左侧逐层圆点目录</span>
+            <div class="pce-setting-title" style="margin-bottom:10px;">
+                <span>排版与外观（独立配置）</span>
+                <div class="pce-fmt-switch" id="${prefix}_fmt_switch">
+                    <button type="button" class="pce-fmt-btn active" data-fmt="html">HTML 排版</button>
+                    <button type="button" class="pce-fmt-btn" data-fmt="pdf">PDF 排版</button>
                 </div>
-                <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:15px;">
-                    <input type="checkbox" id="${prefix}_html_show_avatar" ${showAvatar ? 'checked' : ''}>
-                    <span>包含角色头像（内嵌离线）</span>
-                </label>
-            </div>
-            <div class="pce-setting-row">
-                <span>层数分隔线</span>
-                <select id="${prefix}_html_divider_mode" class="text_pole" style="width:auto;min-width:140px;padding:3px 8px;margin:0;font-size:14px;">
-                    <option value="layer" ${dividerMode === 'layer' ? 'selected' : ''}>第 X 层</option>
-                    <option value="number" ${dividerMode === 'number' ? 'selected' : ''}>01（数字）</option>
-                    <option value="line" ${dividerMode === 'line' ? 'selected' : ''}>仅分隔线（无文字）</option>
-                    <option value="none" ${dividerMode === 'none' ? 'selected' : ''}>不显示</option>
-                </select>
-            </div>
-            <div class="pce-setting-row">
-                <span>默认配色方案</span>
-                <select id="${prefix}_html_default_theme" class="text_pole" style="width:auto;min-width:160px;padding:3px 8px;margin:0;font-size:14px;">
-                    ${themeOptionsHtml}
-                </select>
-            </div>
-            <div id="${prefix}_theme_preview_box" class="pce-font-detect-box" style="margin-top:4px;"></div>
-            <div class="pce-setting-row">
-                <span>正文字体模式</span>
-                <select id="${prefix}_html_font_mode" class="text_pole" style="width:auto;min-width:160px;padding:3px 8px;margin:0;font-size:14px;">
-                    <option value="tavern" ${fontMode === 'tavern' ? 'selected' : ''}>匹配当前酒馆字体</option>
-                    <option value="custom" ${fontMode === 'custom' ? 'selected' : ''}>自定义字体</option>
-                </select>
             </div>
 
-            <div id="${prefix}_tavern_font_box" style="display:${fontMode === 'tavern' ? 'block' : 'none'};">
-                <div class="pce-font-detect-box">
-                    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
-                        <div id="${prefix}_tavern_font_info" style="flex:1;"></div>
-                        <button type="button" id="${prefix}_redetect_font" class="menu_button" style="padding:2px 6px;font-size:13px;white-space:nowrap;">重新检测</button>
+            <div id="${prefix}_fmt_pane_html" class="pce-fmt-pane active">
+                <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:10px;">
+                    <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:15px;">
+                        <input type="checkbox" id="${prefix}_html_show_toc" ${showToc ? 'checked' : ''}>
+                        <span>生成层数跳转目录</span>
+                    </label>
+                    <div id="${prefix}_dot_rail_opt" style="display:${showToc ? 'flex' : 'none'};align-items:center;gap:6px;flex-wrap:wrap;padding-left:20px;font-size:14px;">
+                        <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+                            <input type="checkbox" id="${prefix}_html_enable_dot_rail" ${enableDotRail ? 'checked' : ''}>
+                            <span>当视口宽度 ≥</span>
+                        </label>
+                        <input type="number" id="${prefix}_html_dot_rail_width" class="text_pole" style="width:66px;padding:2px 6px;margin:0;text-align:center;font-size:13px;" min="480" max="3840" step="20" value="${dotRailMinWidth}">
+                        <span>px 时启用左侧逐层圆点目录</span>
+                    </div>
+                    <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:15px;">
+                        <input type="checkbox" id="${prefix}_html_show_avatar" ${showAvatar ? 'checked' : ''}>
+                        <span>包含角色头像（内嵌离线）</span>
+                    </label>
+                </div>
+                <div class="pce-setting-row">
+                    <span>层数分隔线</span>
+                    <select id="${prefix}_html_divider_mode" class="text_pole" style="width:auto;min-width:140px;padding:3px 8px;margin:0;font-size:14px;">
+                        <option value="layer" ${dividerMode === 'layer' ? 'selected' : ''}>第 X 层</option>
+                        <option value="number" ${dividerMode === 'number' ? 'selected' : ''}>01（数字）</option>
+                        <option value="line" ${dividerMode === 'line' ? 'selected' : ''}>仅分隔线（无文字）</option>
+                        <option value="none" ${dividerMode === 'none' ? 'selected' : ''}>不显示</option>
+                    </select>
+                </div>
+                <div class="pce-setting-row">
+                    <span>默认配色方案</span>
+                    <select id="${prefix}_html_default_theme" class="text_pole" style="width:auto;min-width:160px;padding:3px 8px;margin:0;font-size:14px;">
+                        ${themeOptionsHtml}
+                    </select>
+                </div>
+                <div id="${prefix}_theme_preview_box" class="pce-font-detect-box" style="margin-top:4px;"></div>
+                <div class="pce-setting-row">
+                    <span>正文字体模式</span>
+                    <select id="${prefix}_html_font_mode" class="text_pole" style="width:auto;min-width:160px;padding:3px 8px;margin:0;font-size:14px;">
+                        <option value="tavern" ${fontMode === 'tavern' ? 'selected' : ''}>匹配当前酒馆字体</option>
+                        <option value="custom" ${fontMode === 'custom' ? 'selected' : ''}>自定义字体</option>
+                    </select>
+                </div>
+
+                <div id="${prefix}_tavern_font_box" style="display:${fontMode === 'tavern' ? 'block' : 'none'};">
+                    <div class="pce-font-detect-box">
+                        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+                            <div id="${prefix}_tavern_font_info" style="flex:1;"></div>
+                            <button type="button" id="${prefix}_redetect_font" class="menu_button" style="padding:2px 6px;font-size:13px;white-space:nowrap;">重新检测</button>
+                        </div>
                     </div>
                 </div>
+
+                <div id="${prefix}_custom_font_box" style="display:${fontMode === 'custom' ? 'block' : 'none'};margin-top:6px;">
+                    <div style="margin-bottom:8px;">
+                        <label class="pce-field-label" for="${prefix}_custom_font_import">自定义字体导入代码（支持 @import / @font-face / 字体 CSS 链接）</label>
+                        <textarea id="${prefix}_custom_font_import" class="text_pole" rows="3" style="width:100%;font-size:14px;padding:5px 7px;margin:0;resize:vertical;" placeholder="例如：@import url('https://fonts.googleapis.com/css2?family=Noto+Serif+SC&display=swap');">${escapeHtml(customImport)}</textarea>
+                    </div>
+                    <div style="margin-bottom:8px;">
+                        <label class="pce-field-label" for="${prefix}_custom_font_family">自定义字体名称（font-family，留空则尝试自动提取）</label>
+                        <input type="text" id="${prefix}_custom_font_family" class="text_pole" style="width:100%;font-size:14px;padding:4px 7px;margin:0;" placeholder="例如：&quot;Noto Serif SC&quot;, serif" value="${escapeAttr(customFamily)}">
+                    </div>
+                </div>
+
+                <div style="margin-top:6px;">
+                    <label class="pce-field-label" for="${prefix}_fallback_font">Fallback 备用字体（兜底字体链，默认附带在线京华老宋 KingHwaOldSong）</label>
+                    <input type="text" id="${prefix}_fallback_font" class="text_pole" style="width:100%;font-size:14px;padding:4px 7px;margin:0;" value="${escapeAttr(fallbackFont)}">
+                </div>
             </div>
 
-            <div id="${prefix}_custom_font_box" style="display:${fontMode === 'custom' ? 'block' : 'none'};margin-top:6px;">
-                <div style="margin-bottom:8px;">
-                    <label class="pce-field-label" for="${prefix}_custom_font_import">自定义字体导入代码（支持 @import / @font-face / 字体 CSS 链接）</label>
-                    <textarea id="${prefix}_custom_font_import" class="text_pole" rows="3" style="width:100%;font-size:14px;padding:5px 7px;margin:0;resize:vertical;" placeholder="例如：@import url('https://fonts.googleapis.com/css2?family=Noto+Serif+SC&display=swap');">${escapeHtml(customImport)}</textarea>
+            <div id="${prefix}_fmt_pane_pdf" class="pce-fmt-pane">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+                    <span style="font-size:13px;opacity:0.75;">专为手机屏幕宽度 (375pt) 优化的原生 PDF 读本</span>
+                    <button type="button" id="${prefix}_pdf_sync_from_html" class="pce-link-btn" style="font-size:13px;white-space:nowrap;">从 HTML 排版同步</button>
                 </div>
-                <div style="margin-bottom:8px;">
-                    <label class="pce-field-label" for="${prefix}_custom_font_family">自定义字体名称（font-family，留空则尝试自动提取）</label>
-                    <input type="text" id="${prefix}_custom_font_family" class="text_pole" style="width:100%;font-size:14px;padding:4px 7px;margin:0;" placeholder="例如：&quot;Noto Serif SC&quot;, serif" value="${escapeAttr(customFamily)}">
+                <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:10px;">
+                    <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:15px;">
+                        <input type="checkbox" id="${prefix}_pdf_show_toc" ${pdfShowToc ? 'checked' : ''}>
+                        <span>生成扉页跳转目录（含页脚「↑ 目录」返回链接）</span>
+                    </label>
+                    <label class="checkbox_label" style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:15px;">
+                        <input type="checkbox" id="${prefix}_pdf_show_avatar" ${pdfShowAvatar ? 'checked' : ''}>
+                        <span>包含角色头像</span>
+                    </label>
                 </div>
-            </div>
+                <div class="pce-setting-row">
+                    <span>PDF 页面结构</span>
+                    <select id="${prefix}_pdf_page_structure" class="text_pole" style="width:auto;min-width:160px;padding:3px 8px;margin:0;font-size:14px;">
+                        <option value="paged" ${pdfPageStructure === 'paged' ? 'selected' : ''}>手机竖屏分页 (9:16)</option>
+                        <option value="continuous" ${pdfPageStructure === 'continuous' ? 'selected' : ''}>按层自适应长页（无截断）</option>
+                    </select>
+                </div>
+                <div class="pce-setting-row">
+                    <span>折叠内容展示</span>
+                    <select id="${prefix}_pdf_collapse_mode" class="text_pole" style="width:auto;min-width:160px;padding:3px 8px;margin:0;font-size:14px;">
+                        <option value="hide" ${pdfCollapseMode === 'hide' ? 'selected' : ''}>A. 隐藏折叠（纯享正文）</option>
+                        <option value="inline" ${pdfCollapseMode === 'inline' ? 'selected' : ''}>B. 左细线轻批注</option>
+                        <option value="appendix" ${pdfCollapseMode === 'appendix' ? 'selected' : ''}>C. 文末尾注（双向跳转）</option>
+                    </select>
+                </div>
+                <div class="pce-setting-row">
+                    <span>层数分隔线</span>
+                    <select id="${prefix}_pdf_divider_mode" class="text_pole" style="width:auto;min-width:140px;padding:3px 8px;margin:0;font-size:14px;">
+                        <option value="layer" ${pdfDividerMode === 'layer' ? 'selected' : ''}>第 X 层</option>
+                        <option value="number" ${pdfDividerMode === 'number' ? 'selected' : ''}>01（数字）</option>
+                        <option value="line" ${pdfDividerMode === 'line' ? 'selected' : ''}>仅分隔线（无文字）</option>
+                        <option value="none" ${pdfDividerMode === 'none' ? 'selected' : ''}>不显示</option>
+                    </select>
+                </div>
+                <div class="pce-setting-row">
+                    <span>PDF 配色方案</span>
+                    <select id="${prefix}_pdf_default_theme" class="text_pole" style="width:auto;min-width:160px;padding:3px 8px;margin:0;font-size:14px;">
+                        ${pdfThemeOptionsHtml}
+                    </select>
+                </div>
+                <div id="${prefix}_pdf_theme_preview_box" class="pce-font-detect-box" style="margin-top:4px;"></div>
+                <div class="pce-setting-row">
+                    <span>正文字体选择</span>
+                    <select id="${prefix}_pdf_font_mode" class="text_pole" style="width:auto;min-width:160px;padding:3px 8px;margin:0;font-size:14px;">
+                        ${pdfFontOptionsHtml}
+                    </select>
+                </div>
 
-            <div style="margin-top:6px;">
-                <label class="pce-field-label" for="${prefix}_fallback_font">Fallback 备用字体（兜底字体链，默认附带在线京华老宋 KingHwaOldSong）</label>
-                <input type="text" id="${prefix}_fallback_font" class="text_pole" style="width:100%;font-size:14px;padding:4px 7px;margin:0;" value="${escapeAttr(fallbackFont)}">
+                <div id="${prefix}_pdf_tavern_font_box" style="display:${pdfFontMode === 'tavern' ? 'block' : 'none'};">
+                    <div class="pce-font-detect-box">
+                        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+                            <div id="${prefix}_pdf_tavern_font_info" style="flex:1;"></div>
+                            <button type="button" id="${prefix}_pdf_redetect_font" class="menu_button" style="padding:2px 6px;font-size:13px;white-space:nowrap;">重新检测</button>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="${prefix}_pdf_custom_font_box" style="display:${pdfFontMode === 'custom' ? 'block' : 'none'};margin-top:6px;">
+                    <div style="margin-bottom:8px;">
+                        <label class="pce-field-label">上传本地字体文件（推荐，支持 .ttf / .otf / .ttc，直接内嵌进 PDF）</label>
+                        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                            <input type="file" id="${prefix}_pdf_custom_font_file" accept=".ttf,.otf,.ttc,.woff" style="display:none;">
+                            <button type="button" id="${prefix}_pdf_custom_font_upload_btn" class="menu_button" style="padding:3px 10px;font-size:13px;">选择字体文件</button>
+                            <button type="button" id="${prefix}_pdf_custom_font_clear_btn" class="menu_button" style="padding:3px 8px;font-size:13px;display:${pdfCustomFontName ? 'inline-block' : 'none'};">清除</button>
+                            <span id="${prefix}_pdf_custom_font_file_status" style="font-size:13px;opacity:0.8;">${pdfCustomFontName ? `已选择：${escapeHtml(pdfCustomFontName)}` : '未上传本地字体文件'}</span>
+                        </div>
+                    </div>
+                    <div style="margin-bottom:8px;">
+                        <label class="pce-field-label" for="${prefix}_pdf_custom_font_import">或填入自定义字体导入代码（支持 @import / @font-face / 字体直链）</label>
+                        <textarea id="${prefix}_pdf_custom_font_import" class="text_pole" rows="3" style="width:100%;font-size:14px;padding:5px 7px;margin:0;resize:vertical;" placeholder="例如：@import url('https://fonts.googleapis.com/css2?family=Noto+Serif+SC&display=swap');">${escapeHtml(pdfCustomImport)}</textarea>
+                    </div>
+                    <div style="margin-bottom:8px;">
+                        <label class="pce-field-label" for="${prefix}_pdf_custom_font_family">自定义字体名称（font-family，留空则尝试自动提取）</label>
+                        <input type="text" id="${prefix}_pdf_custom_font_family" class="text_pole" style="width:100%;font-size:14px;padding:4px 7px;margin:0;" placeholder="例如：&quot;Noto Serif SC&quot;, serif" value="${escapeAttr(pdfCustomFamily)}">
+                    </div>
+                </div>
+
+                <div style="margin-top:6px;">
+                    <label class="pce-field-label" for="${prefix}_pdf_fallback_font">Fallback 备用字体（兜底字体链，默认附带在线京华老宋 KingHwaOldSong）</label>
+                    <input type="text" id="${prefix}_pdf_fallback_font" class="text_pole" style="width:100%;font-size:14px;padding:4px 7px;margin:0;" value="${escapeAttr(pdfFallbackFont)}">
+                </div>
             </div>
         </div>
     </div>`;
@@ -813,6 +955,172 @@ function bindFilterControlEvents(prefix) {
         }
     });
 
+    // HTML / PDF format appearance sub-pane switch
+    $(`#${prefix}_fmt_switch .pce-fmt-btn`).on('click', function () {
+        const fmt = $(this).data('fmt') === 'pdf' ? 'pdf' : 'html';
+        $(`#${prefix}_fmt_switch .pce-fmt-btn`).removeClass('active');
+        $(this).addClass('active');
+        $(`#${prefix}_fmt_pane_html, #${prefix}_fmt_pane_pdf`).removeClass('active');
+        $(`#${prefix}_fmt_pane_${fmt}`).addClass('active');
+        refreshTavernFontUI(prefix);
+        refreshThemePreviewUI(prefix);
+    });
+
+    // PDF independent settings bindings
+    $(`#${prefix}_pdf_show_toc`).on('change', function () {
+        settings.pdfShowToc = $(this).is(':checked');
+        saveSettings();
+        $(`#${other}_pdf_show_toc`).prop('checked', settings.pdfShowToc);
+    });
+
+    $(`#${prefix}_pdf_show_avatar`).on('change', function () {
+        settings.pdfShowAvatar = $(this).is(':checked');
+        saveSettings();
+        $(`#${other}_pdf_show_avatar`).prop('checked', settings.pdfShowAvatar);
+    });
+
+    $(`#${prefix}_pdf_page_structure`).on('change', function () {
+        settings.pdfPageStructure = $(this).val() === 'continuous' ? 'continuous' : 'paged';
+        saveSettings();
+        $(`#${other}_pdf_page_structure`).val(settings.pdfPageStructure);
+    });
+
+    $(`#${prefix}_pdf_collapse_mode`).on('change', function () {
+        const val = $(this).val();
+        settings.pdfCollapseMode = ['hide', 'inline', 'appendix'].includes(val) ? val : 'inline';
+        saveSettings();
+        $(`#${other}_pdf_collapse_mode`).val(settings.pdfCollapseMode);
+    });
+
+    $(`#${prefix}_pdf_divider_mode`).on('change', function () {
+        const val = $(this).val();
+        settings.pdfLayerDividerMode = ['layer', 'number', 'line', 'none'].includes(val) ? val : 'layer';
+        saveSettings();
+        $(`#${other}_pdf_divider_mode`).val(settings.pdfLayerDividerMode);
+    });
+
+    $(`#${prefix}_pdf_default_theme`).on('change', function () {
+        settings.pdfDefaultTheme = normalizeHtmlThemeId($(this).val());
+        saveSettings();
+        $(`#${other}_pdf_default_theme`).val(settings.pdfDefaultTheme);
+        refreshThemePreviewUI(prefix);
+        refreshThemePreviewUI(other);
+    });
+
+    const applyPdfFontModeUI = (targetPrefix, mode) => {
+        $(`#${targetPrefix}_pdf_tavern_font_box`).toggle(mode === 'tavern');
+        $(`#${targetPrefix}_pdf_custom_font_box`).toggle(mode === 'custom');
+        if (mode === 'tavern') {
+            refreshTavernFontUI(targetPrefix);
+        }
+    };
+
+    $(`#${prefix}_pdf_font_mode`).on('change', function () {
+        const val = $(this).val();
+        settings.pdfFontMode = PDF_FONT_MODES.includes(val) ? val : 'tavern';
+        saveSettings();
+        applyPdfFontModeUI(prefix, settings.pdfFontMode);
+        $(`#${other}_pdf_font_mode`).val(settings.pdfFontMode);
+        applyPdfFontModeUI(other, settings.pdfFontMode);
+    });
+
+    $(`#${prefix}_pdf_custom_font_upload_btn`).on('click', () => {
+        $(`#${prefix}_pdf_custom_font_file`).trigger('click');
+    });
+
+    const syncCustomFontFileStatus = (fileName) => {
+        ['pce_panel', 'pce_popup'].forEach(p => {
+            $(`#${p}_pdf_custom_font_file_status`).text(fileName ? `已选择：${fileName}` : '未上传本地字体文件');
+            $(`#${p}_pdf_custom_font_clear_btn`).toggle(Boolean(fileName));
+        });
+    };
+
+    $(`#${prefix}_pdf_custom_font_file`).on('change', async function () {
+        const file = this.files && this.files[0];
+        if (!file) return;
+        try {
+            const saved = await saveCustomPdfFontFile(file);
+            if (saved) {
+                settings.pdfCustomFontName = saved.name;
+                saveSettings();
+                syncCustomFontFileStatus(saved.name);
+                toastr.success(`已加载 PDF 字体文件：${saved.name}`);
+            }
+        } catch (err) {
+            toastr.error(`读取字体文件失败：${err?.message || err}`);
+        } finally {
+            this.value = '';
+        }
+    });
+
+    $(`#${prefix}_pdf_custom_font_clear_btn`).on('click', async () => {
+        await clearCustomPdfFontFile();
+        settings.pdfCustomFontName = '';
+        saveSettings();
+        syncCustomFontFileStatus('');
+        toastr.info('已清除本地上传的 PDF 字体文件');
+    });
+
+    $(`#${prefix}_pdf_redetect_font`).on('click', () => {
+        refreshTavernFontUI(prefix);
+        refreshTavernFontUI(other);
+    });
+
+    $(`#${prefix}_pdf_custom_font_import`).on('input change', function () {
+        settings.pdfCustomFontImport = $(this).val();
+        saveSettings();
+        const $other = $(`#${other}_pdf_custom_font_import`);
+        if ($other.length && $other.val() !== settings.pdfCustomFontImport) {
+            $other.val(settings.pdfCustomFontImport);
+        }
+    });
+
+    $(`#${prefix}_pdf_custom_font_family`).on('input change', function () {
+        settings.pdfCustomFontFamily = $(this).val();
+        saveSettings();
+        const $other = $(`#${other}_pdf_custom_font_family`);
+        if ($other.length && $other.val() !== settings.pdfCustomFontFamily) {
+            $other.val(settings.pdfCustomFontFamily);
+        }
+    });
+
+    $(`#${prefix}_pdf_fallback_font`).on('input change', function () {
+        settings.pdfFallbackFont = $(this).val();
+        saveSettings();
+        const $other = $(`#${other}_pdf_fallback_font`);
+        if ($other.length && $other.val() !== settings.pdfFallbackFont) {
+            $other.val(settings.pdfFallbackFont);
+        }
+    });
+
+    $(`#${prefix}_pdf_sync_from_html`).on('click', () => {
+        settings.pdfShowToc = settings.htmlShowToc !== false;
+        settings.pdfShowAvatar = settings.htmlShowAvatar === true;
+        settings.pdfLayerDividerMode = ['layer', 'number', 'line', 'none'].includes(settings.htmlLayerDividerMode)
+            ? settings.htmlLayerDividerMode
+            : 'layer';
+        settings.pdfDefaultTheme = normalizeHtmlThemeId(settings.htmlDefaultTheme);
+        settings.pdfFontMode = settings.htmlFontMode === 'custom' ? 'custom' : 'tavern';
+        settings.pdfCustomFontImport = settings.htmlCustomFontImport || '';
+        settings.pdfCustomFontFamily = settings.htmlCustomFontFamily || '';
+        settings.pdfFallbackFont = settings.htmlFallbackFont ?? DEFAULT_FALLBACK_FONT;
+        saveSettings();
+
+        ['pce_panel', 'pce_popup'].forEach(p => {
+            $(`#${p}_pdf_show_toc`).prop('checked', settings.pdfShowToc);
+            $(`#${p}_pdf_show_avatar`).prop('checked', settings.pdfShowAvatar);
+            $(`#${p}_pdf_divider_mode`).val(settings.pdfLayerDividerMode);
+            $(`#${p}_pdf_default_theme`).val(settings.pdfDefaultTheme);
+            $(`#${p}_pdf_font_mode`).val(settings.pdfFontMode);
+            $(`#${p}_pdf_custom_font_import`).val(settings.pdfCustomFontImport);
+            $(`#${p}_pdf_custom_font_family`).val(settings.pdfCustomFontFamily);
+            $(`#${p}_pdf_fallback_font`).val(settings.pdfFallbackFont);
+            applyPdfFontModeUI(p, settings.pdfFontMode);
+            refreshThemePreviewUI(p);
+        });
+        toastr.info('已将 HTML 排版的目录、头像、分隔线、配色与字体设置同步到 PDF 排版');
+    });
+
     $(`#${prefix}_toggle_novel`).on('click', () => {
         const { tags, displayScripts, presetCfg } = scanChatState();
         const beautifyScripts = displayScripts.filter(s => s.isBeautify);
@@ -850,18 +1158,21 @@ export function showExportDialog() {
             <span>导出范围：<strong id="pce_popup_footer_range_info">全部</strong></span>
             <button type="button" id="pce_popup_jump_range" class="pce-link-btn">调整范围</button>
         </div>
-        <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:6px;">
-            <button id="pce_popup_md" class="menu_button">导出 Markdown</button>
+        <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px;flex-wrap:wrap;">
+            <button id="pce_popup_md" class="menu_button">导出 MD</button>
             <button id="pce_popup_html" class="menu_button">导出 HTML</button>
+            <button id="pce_popup_pdf" class="menu_button">导出 PDF</button>
         </div>
     </div>`;
 
-    context.callGenericPopup(html, context.POPUP_TYPE.TEXT, '', { okButton: '关闭' });
+    const ctx = SillyTavern.getContext();
+    ctx.callGenericPopup(html, ctx.POPUP_TYPE.TEXT, '', { okButton: '关闭' });
 
     setTimeout(() => {
         bindFilterControlEvents('pce_popup');
         $('#pce_popup_html').on('click', exportAsHtml);
         $('#pce_popup_md').on('click', exportAsMarkdown);
+        $('#pce_popup_pdf').on('click', exportAsPdf);
     }, 50);
 }
 
@@ -880,9 +1191,10 @@ export function mountExtensionSettingsPanel() {
                     <span>导出范围：<strong id="pce_panel_footer_range_info">全部</strong></span>
                     <button type="button" id="pce_panel_jump_range" class="pce-link-btn">调整范围</button>
                 </div>
-                <div style="display:flex;gap:8px;margin-top:6px;">
-                    <button id="pce_panel_md" class="menu_button" style="flex:1;">导出 Markdown</button>
-                    <button id="pce_panel_html" class="menu_button" style="flex:1;">导出 HTML</button>
+                <div style="display:flex;gap:6px;margin-top:6px;">
+                    <button id="pce_panel_md" class="menu_button" style="flex:1;white-space:nowrap;">导出 MD</button>
+                    <button id="pce_panel_html" class="menu_button" style="flex:1;white-space:nowrap;">导出 HTML</button>
+                    <button id="pce_panel_pdf" class="menu_button" style="flex:1;white-space:nowrap;">导出 PDF</button>
                 </div>
             </div>
         </div>
@@ -900,6 +1212,7 @@ export function mountExtensionSettingsPanel() {
     $('#pce_update_now_btn').on('click', triggerExtensionUpdate);
     $('#pce_panel_html').on('click', exportAsHtml);
     $('#pce_panel_md').on('click', exportAsMarkdown);
+    $('#pce_panel_pdf').on('click', exportAsPdf);
 
     $('#pretty_chat_exporter_settings .inline-drawer-toggle').on('click', () => {
         setTimeout(() => {
