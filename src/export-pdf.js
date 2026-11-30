@@ -1,5 +1,17 @@
 import { settings } from './settings.js';
 import { downloadFile } from './utils.js';
+import { buildPdfFontConfigAsync } from './fonts.js';
+import {
+    fallbackCharWidthEm,
+    parseTrueTypeFont,
+    createFontMeasurer,
+    buildParsedTrueTypeSubset,
+    buildTracedTrueTypeSubset,
+    buildToUnicodeCMap,
+    buildPdfWidthArray,
+    deflateBytes,
+    resolveFallbackCidFontMeta,
+} from './pdf-font.js';
 import {
     HTML_THEME_PRESETS,
     normalizeHtmlThemeId,
@@ -98,31 +110,21 @@ function toUtf16BeHex(str) {
     return hex;
 }
 
-/**
- * Estimate visual character width in em units for precise vector line wrapping without DOM dependency.
- */
-function charWidthEm(ch) {
-    const code = ch.charCodeAt(0);
-    if (code <= 0x007f) {
-        if ('iIl1|!.,;:\'"`()[]{} '.includes(ch)) return 0.34;
-        if ('mwMW@%'.includes(ch)) return 0.78;
-        if (ch >= 'A' && ch <= 'Z') return 0.64;
-        return 0.54;
+function measureCharWidthPt(ch, fontSizePt, measurer = null) {
+    if (measurer) {
+        return (measurer.getCharWidth1000(ch) / 1000) * fontSizePt;
     }
-    if (code === 0x201c || code === 0x201d || code === 0x2018 || code === 0x2019) {
-        return 0.55; // Curly quotes “ ” ‘ ’
-    }
-    if (code === 0x2014 || code === 0x2026) {
-        return 1.0;  // Em-dash — and ellipsis …
-    }
-    return 1.0; // CJK ideographs & fullwidth punctuation
+    return fallbackCharWidthEm(ch) * fontSizePt;
 }
 
-function measureTextWidthPt(str, fontSizePt) {
+function measureTextWidthPt(str, fontSizePt, measurer = null) {
+    if (measurer) {
+        return measurer.measurePt(str, fontSizePt);
+    }
     let em = 0;
     const s = String(str || '');
-    for (let i = 0; i < s.length; i++) {
-        em += charWidthEm(s[i]);
+    for (const ch of s) {
+        em += fallbackCharWidthEm(ch);
     }
     return em * fontSizePt;
 }
@@ -132,14 +134,14 @@ const PUNCT_NO_START = new Set([
     ',', '.', '!', '?', ';', ':', ')', ']', '}'
 ]);
 
-function truncateSingleLinePt(text, maxWidthPt, fontSizePt) {
+function truncateSingleLinePt(text, maxWidthPt, fontSizePt, measurer = null) {
     const clean = String(text || '').replace(/\s+/g, ' ').trim();
-    if (measureTextWidthPt(clean, fontSizePt) <= maxWidthPt) return clean;
-    const ellipsisW = measureTextWidthPt('…', fontSizePt);
+    if (measureTextWidthPt(clean, fontSizePt, measurer) <= maxWidthPt) return clean;
+    const ellipsisW = measureTextWidthPt('…', fontSizePt, measurer);
     let out = '';
     let w = 0;
     for (const ch of clean) {
-        const cw = charWidthEm(ch) * fontSizePt;
+        const cw = measureCharWidthPt(ch, fontSizePt, measurer);
         if (w + cw + ellipsisW > maxWidthPt) break;
         out += ch;
         w += cw;
@@ -147,7 +149,7 @@ function truncateSingleLinePt(text, maxWidthPt, fontSizePt) {
     return out + '…';
 }
 
-function wrapPlainLinesPt(text, maxWidthPt, fontSizePt) {
+function wrapPlainLinesPt(text, maxWidthPt, fontSizePt, measurer = null) {
     const rawLines = String(text || '').split('\n');
     const out = [];
     for (const raw of rawLines) {
@@ -159,7 +161,7 @@ function wrapPlainLinesPt(text, maxWidthPt, fontSizePt) {
         let cur = '';
         let curW = 0;
         for (const ch of line) {
-            const cw = charWidthEm(ch) * fontSizePt;
+            const cw = measureCharWidthPt(ch, fontSizePt, measurer);
             if (curW + cw > maxWidthPt && cur.length > 0 && !PUNCT_NO_START.has(ch)) {
                 out.push(cur);
                 cur = ch;
@@ -228,7 +230,7 @@ function parseRichInlineSpans(text, themeVars) {
     return spans;
 }
 
-function wrapRichParagraphLinesPt(paragraphText, maxWidthPt, fontSizePt, themeVars) {
+function wrapRichParagraphLinesPt(paragraphText, maxWidthPt, fontSizePt, themeVars, measurer = null) {
     const rawLines = String(paragraphText || '').split('\n');
     const outLines = [];
 
@@ -264,7 +266,7 @@ function wrapRichParagraphLinesPt(paragraphText, maxWidthPt, fontSizePt, themeVa
 
             const pushCharByChar = (str) => {
                 for (const ch of str) {
-                    const cw = charWidthEm(ch) * fontSizePt;
+                    const cw = measureCharWidthPt(ch, fontSizePt, measurer);
                     if (curX + pendingW + cw > maxWidthPt && (curSegments.length > 0 || pendingText.length > 0) && !PUNCT_NO_START.has(ch)) {
                         flushPending();
                         outLines.push(curSegments);
@@ -277,7 +279,7 @@ function wrapRichParagraphLinesPt(paragraphText, maxWidthPt, fontSizePt, themeVa
             };
 
             for (const unit of units) {
-                const uw = measureTextWidthPt(unit, fontSizePt);
+                const uw = measureTextWidthPt(unit, fontSizePt, measurer);
                 if (uw > maxWidthPt) {
                     pushCharByChar(unit);
                     continue;
@@ -316,7 +318,19 @@ function wrapRichParagraphLinesPt(paragraphText, maxWidthPt, fontSizePt, themeVa
 function extractWidgetStructuredLines(widgetHtml) {
     const parser = new DOMParser();
     const doc = parser.parseFromString(String(widgetHtml || ''), 'text/html');
-    doc.querySelectorAll('script, style, noscript, svg').forEach(el => el.remove());
+    doc.querySelectorAll(
+        'script, style, noscript, svg, template, dialog, button, input, select, textarea, ' +
+        '[hidden], [aria-hidden="true"], [role="button"], [role="dialog"], ' +
+        '[class*="modal"], [class*="popup"], [class*="dialog"], [class*="toolbar"], ' +
+        '[class*="config"], [class*="setting"], [class*="btn"]'
+    ).forEach(el => el.remove());
+
+    doc.querySelectorAll('[style]').forEach(el => {
+        const st = (el.getAttribute('style') || '').toLowerCase();
+        if (/display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?:\s*;|$)/.test(st)) {
+            el.remove();
+        }
+    });
 
     const blockTags = new Set(['DIV', 'P', 'LI', 'TR', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'SECTION', 'HEADER', 'FOOTER', 'ARTICLE', 'SUMMARY', 'DT', 'DD', 'BR', 'HR']);
     const lines = [];
@@ -407,6 +421,10 @@ class VectorPageStream {
         this.ops = [];
         this.links = [];
         this.anchors = [];
+        this.usedChars = {
+            F1: new Set(),
+            F2: new Set()
+        };
     }
 
     py(topY) {
@@ -448,29 +466,32 @@ class VectorPageStream {
 
     /**
      * Draw text at (x, baselineTopY) using:
-     * - fontTag: 'F1' (Serif / STSong-Light) or 'F2' (Sans / HeitiSC-Light)
-     * - fauxBold: true to render crisp synthetic bold
-     * - fauxItalic: true to apply 0.18 horizontal skew matrix
+     * - fontTag: 'F1' (Body font) or 'F2' (UI Sans font)
+     * - bold: true to render crisp synthetic bold
+     * - italic: true to apply 0.18 horizontal skew matrix
      */
     drawText(text, x, baselineTopY, fontSizePt, fontTag, colorCss, { bold = false, italic = false } = {}) {
         const s = String(text || '');
         if (!s) return;
+        const set = this.usedChars[fontTag] || this.usedChars.F1;
+        for (const ch of s) {
+            set.add(ch);
+        }
         const rgb = cssColorToPdfRgb(colorCss);
         const pdfY = (this.h - baselineTopY).toFixed(2);
-        const hex = toUtf16BeHex(s);
         const skew = italic ? '0.18' : '0';
 
-        if (bold) {
-            const strokeW = (fontSizePt * 0.028).toFixed(2);
-            this.ops.push(
-                `q ${rgb} rg ${rgb} RG ${strokeW} w 2 Tr ` +
-                `BT /${fontTag} ${fontSizePt.toFixed(2)} Tf 1 0 ${skew} 1 ${x.toFixed(2)} ${pdfY} Tm ${hex} Tj ET Q`
-            );
-        } else {
-            this.ops.push(
-                `BT ${rgb} rg /${fontTag} ${fontSizePt.toFixed(2)} Tf 1 0 ${skew} 1 ${x.toFixed(2)} ${pdfY} Tm ${hex} Tj ET`
-            );
-        }
+        this.ops.push({
+            kind: 'text',
+            text: s,
+            fontTag,
+            fontSizePt,
+            x,
+            pdfY,
+            rgb,
+            skew,
+            bold
+        });
     }
 
     drawImageXObject(xObjName, x, topY, w, h) {
@@ -478,15 +499,29 @@ class VectorPageStream {
         this.ops.push(`q ${w.toFixed(2)} 0 0 ${h.toFixed(2)} ${x.toFixed(2)} ${pdfY} cm /${xObjName} Do Q`);
     }
 
-    toContentString() {
-        return this.ops.join('\n');
+    toContentString(fontEncoders = null) {
+        return this.ops.map(op => {
+            if (typeof op === 'string') return op;
+            const enc = fontEncoders?.[op.fontTag];
+            const hex = enc ? enc(op.text) : toUtf16BeHex(op.text);
+            if (op.bold) {
+                const strokeW = (op.fontSizePt * 0.028).toFixed(2);
+                return (
+                    `q ${op.rgb} rg ${op.rgb} RG ${strokeW} w 2 Tr ` +
+                    `BT /${op.fontTag} ${op.fontSizePt.toFixed(2)} Tf 1 0 ${op.skew} 1 ${op.x.toFixed(2)} ${op.pdfY} Tm ${hex} Tj ET Q`
+                );
+            }
+            return (
+                `BT ${op.rgb} rg /${op.fontTag} ${op.fontSizePt.toFixed(2)} Tf 1 0 ${op.skew} 1 ${op.x.toFixed(2)} ${op.pdfY} Tm ${hex} Tj ET`
+            );
+        }).join('\n');
     }
 }
 
 /**
  * Draw subtle fade turn divider using vector segments.
  */
-function drawVectorTurnDivider(page, topY, mode, labelText, themeVars) {
+function drawVectorTurnDivider(page, topY, mode, labelText, themeVars, uiMeasurer = null) {
     if (mode === 'none') return;
     const midY = topY + 7;
     const leftX = PAD_X;
@@ -498,7 +533,7 @@ function drawVectorTurnDivider(page, topY, mode, labelText, themeVars) {
     }
 
     const fontSize = 10.5;
-    const textW = measureTextWidthPt(labelText, fontSize);
+    const textW = measureTextWidthPt(labelText, fontSize, uiMeasurer);
     const centerX = PAGE_W / 2;
     const gap = 12;
     const lineLeftEnd = Math.max(leftX, centerX - textW / 2 - gap);
@@ -517,10 +552,11 @@ function drawVectorTurnDivider(page, topY, mode, labelText, themeVars) {
 /**
  * Draw document title & metadata header on page 1.
  */
-function drawVectorDocHeader(page, topY, titleText, metaText, bodyFontTag, themeVars) {
-    const cleanTitle = truncateSingleLinePt(titleText, CONTENT_W, 21);
+function drawVectorDocHeader(page, topY, titleText, metaText, bodyFontTag, themeVars, bodyMeasurer = null, uiMeasurer = null) {
+    const cleanTitle = truncateSingleLinePt(titleText, CONTENT_W, 21, bodyMeasurer);
+    const cleanMeta = truncateSingleLinePt(metaText, CONTENT_W, 11, uiMeasurer);
     page.drawText(cleanTitle, PAD_X, topY + 20, 21, bodyFontTag, themeVars.text);
-    page.drawText(metaText, PAD_X, topY + 42, 11, 'F2', themeVars.muted);
+    page.drawText(cleanMeta, PAD_X, topY + 42, 11, 'F2', themeVars.muted);
     page.drawLine(PAD_X, topY + 54, PAGE_W - PAD_X, topY + 54, themeVars.accent || themeVars.text, 0.9, false);
     return 72;
 }
@@ -528,37 +564,121 @@ function drawVectorDocHeader(page, topY, titleText, metaText, bodyFontTag, theme
 /**
  * Draw page footer ("↑ 目录" on left if showBackToToc, page number on right).
  */
-function drawVectorPageFooter(page, pageNum, showBackToToc, themeVars) {
+function drawVectorPageFooter(page, pageNum, showBackToToc, themeVars, uiMeasurer = null) {
     const baselineY = page.h - PAD_BOTTOM + 4;
     if (showBackToToc) {
         const backLabel = '↑ 目录';
-        const bw = measureTextWidthPt(backLabel, 10.5);
+        const bw = measureTextWidthPt(backLabel, 10.5, uiMeasurer);
         page.drawText(backLabel, PAD_X, baselineY, 10.5, 'F2', themeVars.muted);
         page.addLink('pdf-toc', PAD_X - 4, baselineY - 12, bw + 10, 18);
     }
     const numStr = String(pageNum);
-    const nw = measureTextWidthPt(numStr, 10.5);
+    const nw = measureTextWidthPt(numStr, 10.5, uiMeasurer);
     page.drawText(numStr, PAGE_W - PAD_X - nw, baselineY, 10.5, 'F2', themeVars.muted);
+}
+
+async function preparePdfFontResource(fontTag, uniqueCharsSet, fontSpec) {
+    const chars = Array.from(uniqueCharsSet);
+    const { measurer, parsedTtf, cssFontFamily, fontMode } = fontSpec;
+    let subset = null;
+
+    if (parsedTtf && chars.length > 0) {
+        subset = buildParsedTrueTypeSubset(chars, parsedTtf);
+    }
+    if (!subset && chars.length > 0 && measurer?.hasCanvas) {
+        subset = buildTracedTrueTypeSubset(chars, cssFontFamily, measurer);
+    }
+
+    if (subset && subset.ttfBytes && subset.ttfBytes.byteLength > 0) {
+        const gidMap = new Map();
+        const gidToChar = [''];
+        for (let i = 0; i < chars.length; i++) {
+            gidMap.set(chars[i], i + 1);
+            gidToChar.push(chars[i]);
+        }
+        const compTtf = await deflateBytes(subset.ttfBytes);
+        const toUniStr = buildToUnicodeCMap(gidToChar);
+        const compToUni = await deflateBytes(asciiBytes(toUniStr));
+        const psName = `PCE_${fontTag}_Subset`;
+        return {
+            embedded: true,
+            psName,
+            flags: 4,
+            wStr: buildPdfWidthArray(subset.advances),
+            ttfComp: compTtf,
+            ttfRawLen: subset.ttfBytes.byteLength,
+            toUniComp: compToUni,
+            encode: (text) => {
+                let hex = '<';
+                for (const ch of String(text || '')) {
+                    const gid = gidMap.get(ch) || 0;
+                    hex += gid.toString(16).padStart(4, '0').toUpperCase();
+                }
+                return hex + '>';
+            }
+        };
+    }
+
+    // Fallback when running headless without Canvas/TTF (e.g. Node tests):
+    // Emit standard CJK PostScript font + accurate ASCII /W widths matching fallbackCharWidthEm!
+    const meta = resolveFallbackCidFontMeta(fontMode, cssFontFamily);
+    const asciiWidths = [];
+    for (let code = 0x20; code <= 0x7e; code++) {
+        const ch = String.fromCharCode(code);
+        asciiWidths.push(Math.round(fallbackCharWidthEm(ch) * 1000));
+    }
+    return {
+        embedded: false,
+        psName: meta.psName,
+        flags: meta.flags,
+        wStr: `[ 1 [ ${asciiWidths.join(' ')} ] ]`,
+        encode: toUtf16BeHex
+    };
 }
 
 /**
  * Assemble the final pure vector PDF 1.4 binary with:
- * - F1: STSong-Light (Type0 CIDFont with UniGB-UTF16-H CMap — built into iOS/macOS/Windows/Android PDF viewers, 0 KB font bloat)
- * - F2: HeitiSC-Light / STHeiti (Type0 CIDFont with UniGB-UTF16-H CMap)
+ * - Embedded TrueType subset fonts (F1 body font, F2 UI font) with /ToUnicode and exact /W widths
  * - Shared tiny avatar XObjects (each unique avatar stored once)
  * - Clickable internal /Subtype /Link annotations
  */
-function buildVectorPdfBinary(vectorPages, sharedAvatars) {
-    // Fixed font objects:
+async function buildVectorPdfBinary(vectorPages, sharedAvatars, fontSpecs) {
+    const usedF1 = new Set();
+    const usedF2 = new Set();
+    for (const vp of vectorPages) {
+        for (const ch of vp.usedChars.F1) usedF1.add(ch);
+        for (const ch of vp.usedChars.F2) usedF2.add(ch);
+    }
+
+    const f1Res = await preparePdfFontResource('F1', usedF1, fontSpecs.F1);
+    const f2Res = await preparePdfFontResource('F2', usedF2, fontSpecs.F2);
+    const fontEncoders = {
+        F1: f1Res.encode,
+        F2: f2Res.encode
+    };
+
+    // Object ID allocation:
     // 1: Catalog
     // 2: Pages
-    // 3: Font F1 (Type0 Serif: STSong-Light)
-    // 4: CIDFont F1 descendant
-    // 5: FontDescriptor F1
-    // 6: Font F2 (Type0 Sans: STHeitiSC-Light)
-    // 7: CIDFont F2 descendant
-    // 8: FontDescriptor F2
-    let nextId = 9;
+    let nextId = 3;
+    const allocFontIds = (res) => {
+        if (res.embedded) {
+            return {
+                type0Id: nextId++,
+                cidId: nextId++,
+                fdId: nextId++,
+                ffId: nextId++,
+                toUniId: nextId++
+            };
+        }
+        return {
+            type0Id: nextId++,
+            cidId: nextId++,
+            fdId: nextId++
+        };
+    };
+    const f1Ids = allocFontIds(f1Res);
+    const f2Ids = allocFontIds(f2Res);
 
     // Shared avatar image XObjects
     const avatarObjMap = new Map();
@@ -615,6 +735,69 @@ function buildVectorPdfBinary(vectorPages, sharedAvatars) {
         pushStr('\nendobj\n');
     };
 
+    const writeFontObjects = (res, ids) => {
+        if (res.embedded) {
+            beginObj(ids.type0Id);
+            pushStr(
+                `<< /Type /Font /Subtype /Type0 /BaseFont /${res.psName} /Encoding /Identity-H ` +
+                `/DescendantFonts [ ${ids.cidId} 0 R ] /ToUnicode ${ids.toUniId} 0 R >>`
+            );
+            endObj();
+
+            beginObj(ids.cidId);
+            pushStr(
+                `<< /Type /Font /Subtype /CIDFontType2 /BaseFont /${res.psName} ` +
+                `/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> ` +
+                `/FontDescriptor ${ids.fdId} 0 R /DW 1000 /W ${res.wStr} /CIDToGIDMap /Identity >>`
+            );
+            endObj();
+
+            beginObj(ids.fdId);
+            pushStr(
+                `<< /Type /FontDescriptor /FontName /${res.psName} /Flags ${res.flags} ` +
+                `/FontBBox [ -250 -200 1000 880 ] /ItalicAngle 0 /Ascent 850 /Descent -150 ` +
+                `/CapHeight 700 /StemV 80 /FontFile2 ${ids.ffId} 0 R >>`
+            );
+            endObj();
+
+            beginObj(ids.ffId);
+            const ffFilter = res.ttfComp.compressed ? ' /Filter /FlateDecode' : '';
+            pushStr(`<< /Length ${res.ttfComp.bytes.byteLength} /Length1 ${res.ttfRawLen}${ffFilter} >>\nstream\n`);
+            pushBytes(res.ttfComp.bytes);
+            pushStr('\nendstream');
+            endObj();
+
+            beginObj(ids.toUniId);
+            const tuFilter = res.toUniComp.compressed ? ' /Filter /FlateDecode' : '';
+            pushStr(`<< /Length ${res.toUniComp.bytes.byteLength}${tuFilter} >>\nstream\n`);
+            pushBytes(res.toUniComp.bytes);
+            pushStr('\nendstream');
+            endObj();
+        } else {
+            beginObj(ids.type0Id);
+            pushStr(
+                `<< /Type /Font /Subtype /Type0 /BaseFont /${res.psName} /Encoding /UniGB-UTF16-H ` +
+                `/DescendantFonts [ ${ids.cidId} 0 R ] >>`
+            );
+            endObj();
+
+            beginObj(ids.cidId);
+            pushStr(
+                `<< /Type /Font /Subtype /CIDFontType2 /BaseFont /${res.psName} ` +
+                `/CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 4 >> ` +
+                `/FontDescriptor ${ids.fdId} 0 R /DW 1000 /W ${res.wStr} >>`
+            );
+            endObj();
+
+            beginObj(ids.fdId);
+            pushStr(
+                `<< /Type /FontDescriptor /FontName /${res.psName} /Flags ${res.flags} ` +
+                `/FontBBox [ -250 -143 1000 859 ] /ItalicAngle 0 /Ascent 859 /Descent -143 /CapHeight 700 /StemV 80 >>`
+            );
+            endObj();
+        }
+    };
+
     // PDF 1.4 Header
     pushBytes(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x0a, 0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a]));
 
@@ -629,45 +812,9 @@ function buildVectorPdfBinary(vectorPages, sharedAvatars) {
     pushStr(`<< /Type /Pages /Count ${pageRecords.length} /Kids [ ${kidsRefs} ] >>`);
     endObj();
 
-    // 3..5: F1 Serif Chinese CIDFont (STSong-Light + UniGB-UTF16-H)
-    beginObj(3);
-    pushStr('<< /Type /Font /Subtype /Type0 /BaseFont /STSong-Light /Encoding /UniGB-UTF16-H /DescendantFonts [ 4 0 R ] >>');
-    endObj();
-
-    beginObj(4);
-    pushStr(
-        '<< /Type /Font /Subtype /CIDFontType0 /BaseFont /STSong-Light ' +
-        '/CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 4 >> ' +
-        '/FontDescriptor 5 0 R /DW 1000 >>'
-    );
-    endObj();
-
-    beginObj(5);
-    pushStr(
-        '<< /Type /FontDescriptor /FontName /STSong-Light /Flags 6 ' +
-        '/FontBBox [ -250 -143 1000 859 ] /ItalicAngle 0 /Ascent 859 /Descent -143 /CapHeight 700 /StemV 80 >>'
-    );
-    endObj();
-
-    // 6..8: F2 Sans Chinese CIDFont (HeitiSC-Light / AdobeSongStd fallback via UniGB-UTF16-H)
-    beginObj(6);
-    pushStr('<< /Type /Font /Subtype /Type0 /BaseFont /HeitiSC-Light /Encoding /UniGB-UTF16-H /DescendantFonts [ 7 0 R ] >>');
-    endObj();
-
-    beginObj(7);
-    pushStr(
-        '<< /Type /Font /Subtype /CIDFontType0 /BaseFont /HeitiSC-Light ' +
-        '/CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 4 >> ' +
-        '/FontDescriptor 8 0 R /DW 1000 >>'
-    );
-    endObj();
-
-    beginObj(8);
-    pushStr(
-        '<< /Type /FontDescriptor /FontName /HeitiSC-Light /Flags 4 ' +
-        '/FontBBox [ -250 -143 1000 859 ] /ItalicAngle 0 /Ascent 859 /Descent -143 /CapHeight 700 /StemV 80 >>'
-    );
-    endObj();
+    // Font objects
+    writeFontObjects(f1Res, f1Ids);
+    writeFontObjects(f2Res, f2Ids);
 
     // Shared Avatar XObjects
     const xObjectDictEntries = [];
@@ -698,12 +845,12 @@ function buildVectorPdfBinary(vectorPages, sharedAvatars) {
         beginObj(pageObjId);
         pushStr(
             `<< /Type /Page /Parent 2 0 R /MediaBox [ 0 0 ${wPt} ${hPt} ] ` +
-            `/Resources << /Font << /F1 3 0 R /F2 6 0 R >>${xObjectResStr} >> ` +
+            `/Resources << /Font << /F1 ${f1Ids.type0Id} 0 R /F2 ${f2Ids.type0Id} 0 R >>${xObjectResStr} >> ` +
             `/Contents ${contentObjId} 0 R${annotsPart} >>`
         );
         endObj();
 
-        const contentBytes = asciiBytes(vp.toContentString());
+        const contentBytes = asciiBytes(vp.toContentString(fontEncoders));
         beginObj(contentObjId);
         pushStr(`<< /Length ${contentBytes.byteLength} >>\nstream\n`);
         pushBytes(contentBytes);
@@ -748,7 +895,7 @@ function buildVectorPdfBinary(vectorPages, sharedAvatars) {
  * Flatten a turn into fine-grained line-level FlowAtoms so long messages paginate smoothly line-by-line
  * across 9:16 mobile pages (with User message background drawn seamlessly on each page segment).
  */
-function buildTurnFlowAtoms(turn, dividerMode, bodyFontTag, themeVars) {
+function buildTurnFlowAtoms(turn, dividerMode, bodyFontTag, themeVars, bodyMeasurer = null, uiMeasurer = null) {
     const atoms = [];
 
     if (dividerMode !== 'none') {
@@ -796,7 +943,7 @@ function buildTurnFlowAtoms(turn, dividerMode, bodyFontTag, themeVars) {
         if (msg.inlineFolds && msg.inlineFolds.length > 0) {
             const foldAvailW = innerW - 12;
             for (const fold of msg.inlineFolds) {
-                const titleText = truncateSingleLinePt(decodeHtmlEntities(fold.title), foldAvailW, 10.5);
+                const titleText = truncateSingleLinePt(decodeHtmlEntities(fold.title), foldAvailW, 10.5, uiMeasurer);
                 atoms.push({
                     kind: 'fold-line',
                     height: 16,
@@ -806,8 +953,8 @@ function buildTurnFlowAtoms(turn, dividerMode, bodyFontTag, themeVars) {
                     keepWithNext: true,
                     text: titleText
                 });
-                const lines = wrapPlainLinesPt(decodeHtmlEntities(fold.content), foldAvailW, 11.5);
-                lines.forEach((ln, lIdx) => {
+                const lines = wrapPlainLinesPt(decodeHtmlEntities(fold.content), foldAvailW, 11.5, uiMeasurer);
+                lines.forEach((ln) => {
                     atoms.push({
                         kind: 'fold-line',
                         height: 17.5,
@@ -828,7 +975,7 @@ function buildTurnFlowAtoms(turn, dividerMode, bodyFontTag, themeVars) {
         // 3. Body paragraphs & widgets (line-by-line)
         msg.bodyBlocks.forEach((blk, bIdx) => {
             if (blk.type === 'paragraph') {
-                const lines = wrapRichParagraphLinesPt(blk.text, innerW, 15, themeVars);
+                const lines = wrapRichParagraphLinesPt(blk.text, innerW, 15, themeVars, bodyMeasurer);
                 lines.forEach(segments => {
                     atoms.push({
                         kind: 'body-line',
@@ -850,7 +997,7 @@ function buildTurnFlowAtoms(turn, dividerMode, bodyFontTag, themeVars) {
                 const wAvailW = innerW - 20;
                 const wLines = [];
                 for (const raw of blk.lines) {
-                    wLines.push(...wrapPlainLinesPt(raw, wAvailW, 11.5));
+                    wLines.push(...wrapPlainLinesPt(raw, wAvailW, 11.5, uiMeasurer));
                 }
                 if (wLines.length > 0) {
                     atoms.push({
@@ -904,7 +1051,7 @@ function buildTurnFlowAtoms(turn, dividerMode, bodyFontTag, themeVars) {
  * Contiguous atoms with `isUserBg: true` are automatically grouped into a single smooth background box,
  * and contiguous `widget-line` atoms are framed in a clean widget border box.
  */
-function renderAtomsOnVectorPage(page, atoms, startY, themeVars) {
+function renderAtomsOnVectorPage(page, atoms, startY, themeVars, uiMeasurer = null) {
     // Pass 1: compute Y positions for each atom
     const positioned = [];
     let curY = startY;
@@ -972,7 +1119,7 @@ function renderAtomsOnVectorPage(page, atoms, startY, themeVars) {
         const innerW = CONTENT_W - (atom.padX || 0) * 2;
 
         if (atom.kind === 'turn-divider') {
-            drawVectorTurnDivider(page, topY + 4, atom.dividerMode, atom.dividerText, themeVars);
+            drawVectorTurnDivider(page, topY + 4, atom.dividerMode, atom.dividerText, themeVars, uiMeasurer);
         } else if (atom.kind === 'role-header') {
             let nameX = leftX;
             if (atom.avatarKey) {
@@ -986,7 +1133,7 @@ function renderAtomsOnVectorPage(page, atoms, startY, themeVars) {
                 let rx = leftX + innerW;
                 for (let i = atom.roleRefs.length - 1; i >= 0; i--) {
                     const ref = atom.roleRefs[i];
-                    const rw = measureTextWidthPt(ref.label, 10);
+                    const rw = measureTextWidthPt(ref.label, 10, uiMeasurer);
                     rx -= rw;
                     page.drawText(ref.label, rx, baselineY, 10, 'F2', themeVars.muted);
                     page.drawLine(rx, baselineY + 2.5, rx + rw, baselineY + 2.5, themeVars.border, 0.6, true);
@@ -1017,12 +1164,12 @@ function renderAtomsOnVectorPage(page, atoms, startY, themeVars) {
         } else if (atom.kind === 'widget-line') {
             page.drawText(atom.text, leftX + 10, topY + 13, 11.5, 'F2', themeVars.muted);
         } else if (atom.kind === 'appendix-head') {
-            const maxTitleW = CONTENT_W - 72;
-            const cleanTitle = truncateSingleLinePt(atom.titleText, maxTitleW, 11.5);
+            const backLabel = '↩ 返回正文';
+            const bw = measureTextWidthPt(backLabel, 10, uiMeasurer);
+            const maxTitleW = CONTENT_W - bw - 14;
+            const cleanTitle = truncateSingleLinePt(atom.titleText, maxTitleW, 11.5, uiMeasurer);
             page.drawText(cleanTitle, PAD_X, topY + 14, 11.5, 'F2', themeVars.text, { bold: true });
 
-            const backLabel = '↩ 返回正文';
-            const bw = measureTextWidthPt(backLabel, 10);
             const bx = PAGE_W - PAD_X - bw;
             page.drawText(backLabel, bx, topY + 14, 10, 'F2', themeVars.muted);
             page.addLink(atom.backAnchorId, bx - 4, topY + 2, bw + 8, 16);
@@ -1063,10 +1210,25 @@ export async function exportAsPdf() {
     const themeObj = resolvedThemes.find(t => t.id === defaultTheme) || resolvedThemes.find(t => t.id === 'sepia') || resolvedThemes[1];
     const themeVars = themeObj.vars;
 
-    // Choose Serif (F1: STSong-Light) vs Sans (F2: HeitiSC-Light) based on user's PDF font preference
-    const rawCustomFamily = String(settings.pdfCustomFontFamily || '').toLowerCase();
-    const wantsSans = settings.pdfFontMode === 'custom' && /sans|hei|pingfang|yahei|黑体|微软雅黑|苹方/i.test(rawCustomFamily);
-    const bodyFontTag = wantsSans ? 'F2' : 'F1';
+    const pdfFontCfg = await buildPdfFontConfigAsync();
+    const parsedTtf = pdfFontCfg.customFontBytes ? parseTrueTypeFont(pdfFontCfg.customFontBytes) : null;
+    const bodyMeasurer = createFontMeasurer(pdfFontCfg.bodyFontFamily, parsedTtf);
+    const uiMeasurer = createFontMeasurer(pdfFontCfg.uiFontFamily, null);
+    const bodyFontTag = 'F1';
+    const fontSpecs = {
+        F1: {
+            measurer: bodyMeasurer,
+            parsedTtf,
+            cssFontFamily: pdfFontCfg.bodyFontFamily,
+            fontMode: pdfFontCfg.fontMode
+        },
+        F2: {
+            measurer: uiMeasurer,
+            parsedTtf: null,
+            cssFontFamily: pdfFontCfg.uiFontFamily,
+            fontMode: 'sans'
+        }
+    };
 
     const dateStr = new Date().toISOString().slice(0, 10);
     const avatarDataUrlCache = new Map();
@@ -1188,7 +1350,7 @@ export async function exportAsPdf() {
             }
             const joinedPreview = previewSnippets.join(' ').trim();
             const turnPreview = joinedPreview
-                ? truncateSingleLinePt(joinedPreview, CONTENT_W - 8, 11.5)
+                ? truncateSingleLinePt(joinedPreview, CONTENT_W - 8, 11.5, bodyMeasurer)
                 : '…';
 
             preparedTurns.push({
@@ -1258,7 +1420,7 @@ export async function exportAsPdf() {
                     titleText,
                     backAnchorId: n.backAnchorId
                 });
-                const lines = wrapPlainLinesPt(decodeHtmlEntities(n.content), CONTENT_W - 12, 11.5);
+                const lines = wrapPlainLinesPt(decodeHtmlEntities(n.content), CONTENT_W - 12, 11.5, uiMeasurer);
                 lines.forEach(ln => {
                     appendixAtoms.push({
                         kind: 'fold-line',
@@ -1283,14 +1445,14 @@ export async function exportAsPdf() {
             let curY = PAD_TOP;
             if (isFirstTocPage) {
                 page.addAnchor('pdf-toc', PAD_TOP);
-                curY += drawVectorDocHeader(page, curY, name2, metaText, bodyFontTag, themeVars);
+                curY += drawVectorDocHeader(page, curY, name2, metaText, bodyFontTag, themeVars, bodyMeasurer, uiMeasurer);
 
                 page.drawText('目录', PAD_X, curY + 10, 10.5, 'F2', themeVars.muted);
                 curY += 20;
 
                 let rx = PAD_X;
                 for (const b of tocBuckets) {
-                    const bw = measureTextWidthPt(b.label, 12);
+                    const bw = measureTextWidthPt(b.label, 12, uiMeasurer);
                     if (rx + bw > PAGE_W - PAD_X && rx > PAD_X) {
                         rx = PAD_X;
                         curY += 20;
@@ -1316,7 +1478,7 @@ export async function exportAsPdf() {
                 const targetId = isApp ? 'pdf-appendix-top' : `pdf-layer-${row.layerNum}`;
 
                 page.drawText(row.label, PAD_X, rowTop + 16, 12.5, 'F2', isApp ? themeVars.muted : themeVars.text);
-                const nw = measureTextWidthPt(pNumStr, 10.5);
+                const nw = measureTextWidthPt(pNumStr, 10.5, uiMeasurer);
                 page.drawText(pNumStr, PAGE_W - PAD_X - nw, rowTop + 16, 10.5, 'F2', themeVars.muted);
 
                 if (row.preview) {
@@ -1332,7 +1494,7 @@ export async function exportAsPdf() {
                 }
             });
 
-            drawVectorPageFooter(page, pageNum, false, themeVars);
+            drawVectorPageFooter(page, pageNum, false, themeVars, uiMeasurer);
         };
 
         const vectorPages = [];
@@ -1369,7 +1531,7 @@ export async function exportAsPdf() {
             }
 
             preparedTurns.forEach((turn, idx) => {
-                const atoms = buildTurnFlowAtoms(turn, dividerMode, bodyFontTag, themeVars);
+                const atoms = buildTurnFlowAtoms(turn, dividerMode, bodyFontTag, themeVars, bodyMeasurer, uiMeasurer);
                 const atomsH = atoms.reduce((s, a) => s + a.height, 0);
                 const includeHeader = !showToc && idx === 0;
                 const headerH = includeHeader ? 72 : 0;
@@ -1379,10 +1541,10 @@ export async function exportAsPdf() {
 
                 let startY = PAD_TOP;
                 if (includeHeader) {
-                    startY += drawVectorDocHeader(vp, startY, name2, metaText, bodyFontTag, themeVars);
+                    startY += drawVectorDocHeader(vp, startY, name2, metaText, bodyFontTag, themeVars, bodyMeasurer, uiMeasurer);
                 }
-                renderAtomsOnVectorPage(vp, atoms, startY, themeVars);
-                drawVectorPageFooter(vp, vectorPages.length + 1, showToc, themeVars);
+                renderAtomsOnVectorPage(vp, atoms, startY, themeVars, uiMeasurer);
+                drawVectorPageFooter(vp, vectorPages.length + 1, showToc, themeVars, uiMeasurer);
                 vectorPages.push(vp);
             });
 
@@ -1391,8 +1553,8 @@ export async function exportAsPdf() {
                 const pageH = Math.max(320, PAD_TOP + atomsH + FOOTER_H + PAD_BOTTOM);
                 const vp = new VectorPageStream(PAGE_W, pageH);
                 vp.fillRect(0, 0, PAGE_W, pageH, themeVars.bg);
-                renderAtomsOnVectorPage(vp, appendixAtoms, PAD_TOP, themeVars);
-                drawVectorPageFooter(vp, vectorPages.length + 1, showToc, themeVars);
+                renderAtomsOnVectorPage(vp, appendixAtoms, PAD_TOP, themeVars, uiMeasurer);
+                drawVectorPageFooter(vp, vectorPages.length + 1, showToc, themeVars, uiMeasurer);
                 vectorPages.push(vp);
             }
         } else {
@@ -1404,7 +1566,7 @@ export async function exportAsPdf() {
                 if (tIdx > 0) {
                     allBodyAtoms.push({ kind: 'spacer', height: 18, isUserBg: false });
                 }
-                allBodyAtoms.push(...buildTurnFlowAtoms(turn, dividerMode, bodyFontTag, themeVars));
+                allBodyAtoms.push(...buildTurnFlowAtoms(turn, dividerMode, bodyFontTag, themeVars, bodyMeasurer, uiMeasurer));
             });
 
             // Pack body atoms into 667pt pages line-by-line
@@ -1455,7 +1617,7 @@ export async function exportAsPdf() {
             const packedBodyPages = paginateAtoms(allBodyAtoms, showToc ? 0 : 72);
             const packedAppendixPages = appendixAtoms.length > 0 ? paginateAtoms(appendixAtoms, 0) : [];
 
-            // Split TOC into pages if showToc
+            // Split TOC into pages dynamically based on actual bucket wrapping height
             const tocRowChunks = [];
             if (showToc) {
                 const allTocRows = preparedTurns.map(t => ({
@@ -1471,15 +1633,34 @@ export async function exportAsPdf() {
                         preview: ''
                     });
                 }
-                const firstCap = 9;
-                const nextCap = 12;
-                if (allTocRows.length <= firstCap) {
-                    tocRowChunks.push(allTocRows);
-                } else {
-                    tocRowChunks.push(allTocRows.slice(0, firstCap));
-                    for (let i = firstCap; i < allTocRows.length; i += nextCap) {
-                        tocRowChunks.push(allTocRows.slice(i, i + nextCap));
+
+                let firstPageY = PAD_TOP + 72 + 20;
+                let rx = PAD_X;
+                for (const b of tocBuckets) {
+                    const bw = measureTextWidthPt(b.label, 12, uiMeasurer);
+                    if (rx + bw > PAGE_W - PAD_X && rx > PAD_X) {
+                        rx = PAD_X;
+                        firstPageY += 20;
                     }
+                    rx += bw + 14;
+                }
+                firstPageY += 30;
+
+                const maxTocBottomY = PAGE_H - PAD_BOTTOM - FOOTER_H;
+                let curChunk = [];
+                let curY = firstPageY;
+                for (const row of allTocRows) {
+                    const rowH = row.preview ? 44 : 28;
+                    if (curChunk.length > 0 && curY + rowH > maxTocBottomY) {
+                        tocRowChunks.push(curChunk);
+                        curChunk = [];
+                        curY = PAD_TOP + 22;
+                    }
+                    curChunk.push(row);
+                    curY += rowH;
+                }
+                if (curChunk.length > 0) {
+                    tocRowChunks.push(curChunk);
                 }
             }
             const tocPagesCount = tocRowChunks.length;
@@ -1510,10 +1691,10 @@ export async function exportAsPdf() {
                 vp.fillRect(0, 0, PAGE_W, PAGE_H, themeVars.bg);
                 let startY = PAD_TOP;
                 if (!showToc && pIdx === 0) {
-                    startY += drawVectorDocHeader(vp, startY, name2, metaText, bodyFontTag, themeVars);
+                    startY += drawVectorDocHeader(vp, startY, name2, metaText, bodyFontTag, themeVars, bodyMeasurer, uiMeasurer);
                 }
-                renderAtomsOnVectorPage(vp, atoms, startY, themeVars);
-                drawVectorPageFooter(vp, vectorPages.length + 1, showToc, themeVars);
+                renderAtomsOnVectorPage(vp, atoms, startY, themeVars, uiMeasurer);
+                drawVectorPageFooter(vp, vectorPages.length + 1, showToc, themeVars, uiMeasurer);
                 vectorPages.push(vp);
             });
 
@@ -1521,13 +1702,13 @@ export async function exportAsPdf() {
             packedAppendixPages.forEach((atoms) => {
                 const vp = new VectorPageStream(PAGE_W, PAGE_H);
                 vp.fillRect(0, 0, PAGE_W, PAGE_H, themeVars.bg);
-                renderAtomsOnVectorPage(vp, atoms, PAD_TOP, themeVars);
-                drawVectorPageFooter(vp, vectorPages.length + 1, showToc, themeVars);
+                renderAtomsOnVectorPage(vp, atoms, PAD_TOP, themeVars, uiMeasurer);
+                drawVectorPageFooter(vp, vectorPages.length + 1, showToc, themeVars, uiMeasurer);
                 vectorPages.push(vp);
             });
         }
 
-        const pdfChunks = buildVectorPdfBinary(vectorPages, sharedAvatars);
+        const pdfChunks = await buildVectorPdfBinary(vectorPages, sharedAvatars, fontSpecs);
         downloadFile(`${name2}_${dateStr}.pdf`, pdfChunks, 'application/pdf');
         toastr.success(`已导出手机版矢量 PDF（共 ${vectorPages.length} 页）`);
     } catch (err) {

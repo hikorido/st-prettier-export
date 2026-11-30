@@ -1,12 +1,20 @@
 import {
     DEFAULT_FALLBACK_FONT,
+    PDF_FONT_MODES,
     settings,
     saveSettings,
     getActivePresetInfo,
     syncPresetConfigs,
 } from './settings.js';
 import { escapeHtml, escapeAttr } from './utils.js';
-import { normalizeCustomFontImport, detectTavernFontInfo, resolveHmThemeFonts } from './fonts.js';
+import {
+    PDF_FONT_PRESETS,
+    normalizeCustomFontImport,
+    detectTavernFontInfo,
+    resolveHmThemeFonts,
+    saveCustomPdfFontFile,
+    clearCustomPdfFontFile,
+} from './fonts.js';
 import {
     HTML_THEME_PRESETS,
     normalizeHtmlThemeId,
@@ -445,10 +453,14 @@ function buildFilterControlsHtml(prefix, options = {}) {
     const pdfThemeOptionsHtml = HTML_THEME_PRESETS.map(t =>
         `<option value="${escapeAttr(t.id)}" ${pdfDefaultTheme === t.id ? 'selected' : ''}>${escapeHtml(t.label)}</option>`
     ).join('');
-    const pdfFontMode = settings.pdfFontMode === 'custom' ? 'custom' : 'tavern';
+    const pdfFontMode = PDF_FONT_MODES.includes(settings.pdfFontMode) ? settings.pdfFontMode : 'tavern';
+    const pdfFontOptionsHtml = PDF_FONT_PRESETS.map(p =>
+        `<option value="${escapeAttr(p.id)}" ${pdfFontMode === p.id ? 'selected' : ''}>${escapeHtml(p.label)}</option>`
+    ).join('');
     const pdfFallbackFont = settings.pdfFallbackFont ?? DEFAULT_FALLBACK_FONT;
     const pdfCustomImport = settings.pdfCustomFontImport || '';
     const pdfCustomFamily = settings.pdfCustomFontFamily || '';
+    const pdfCustomFontName = settings.pdfCustomFontName || '';
 
     const panelOnlySettingsHtml = isPanel ? `
         <div class="pce-setting-card" style="padding:6px 8px;">
@@ -650,10 +662,9 @@ function buildFilterControlsHtml(prefix, options = {}) {
                 </div>
                 <div id="${prefix}_pdf_theme_preview_box" class="pce-font-detect-box" style="margin-top:4px;"></div>
                 <div class="pce-setting-row">
-                    <span>正文字体模式</span>
+                    <span>正文字体选择</span>
                     <select id="${prefix}_pdf_font_mode" class="text_pole" style="width:auto;min-width:160px;padding:3px 8px;margin:0;font-size:14px;">
-                        <option value="tavern" ${pdfFontMode === 'tavern' ? 'selected' : ''}>匹配当前酒馆字体</option>
-                        <option value="custom" ${pdfFontMode === 'custom' ? 'selected' : ''}>自定义字体</option>
+                        ${pdfFontOptionsHtml}
                     </select>
                 </div>
 
@@ -668,7 +679,16 @@ function buildFilterControlsHtml(prefix, options = {}) {
 
                 <div id="${prefix}_pdf_custom_font_box" style="display:${pdfFontMode === 'custom' ? 'block' : 'none'};margin-top:6px;">
                     <div style="margin-bottom:8px;">
-                        <label class="pce-field-label" for="${prefix}_pdf_custom_font_import">自定义字体导入代码（支持 @import / @font-face / 字体 CSS 链接）</label>
+                        <label class="pce-field-label">上传本地字体文件（推荐，支持 .ttf / .otf / .ttc，直接内嵌进 PDF）</label>
+                        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                            <input type="file" id="${prefix}_pdf_custom_font_file" accept=".ttf,.otf,.ttc,.woff" style="display:none;">
+                            <button type="button" id="${prefix}_pdf_custom_font_upload_btn" class="menu_button" style="padding:3px 10px;font-size:13px;">选择字体文件</button>
+                            <button type="button" id="${prefix}_pdf_custom_font_clear_btn" class="menu_button" style="padding:3px 8px;font-size:13px;display:${pdfCustomFontName ? 'inline-block' : 'none'};">清除</button>
+                            <span id="${prefix}_pdf_custom_font_file_status" style="font-size:13px;opacity:0.8;">${pdfCustomFontName ? `已选择：${escapeHtml(pdfCustomFontName)}` : '未上传本地字体文件'}</span>
+                        </div>
+                    </div>
+                    <div style="margin-bottom:8px;">
+                        <label class="pce-field-label" for="${prefix}_pdf_custom_font_import">或填入自定义字体导入代码（支持 @import / @font-face / 字体直链）</label>
                         <textarea id="${prefix}_pdf_custom_font_import" class="text_pole" rows="3" style="width:100%;font-size:14px;padding:5px 7px;margin:0;resize:vertical;" placeholder="例如：@import url('https://fonts.googleapis.com/css2?family=Noto+Serif+SC&display=swap');">${escapeHtml(pdfCustomImport)}</textarea>
                     </div>
                     <div style="margin-bottom:8px;">
@@ -996,11 +1016,49 @@ function bindFilterControlEvents(prefix) {
     };
 
     $(`#${prefix}_pdf_font_mode`).on('change', function () {
-        settings.pdfFontMode = $(this).val() === 'custom' ? 'custom' : 'tavern';
+        const val = $(this).val();
+        settings.pdfFontMode = PDF_FONT_MODES.includes(val) ? val : 'tavern';
         saveSettings();
         applyPdfFontModeUI(prefix, settings.pdfFontMode);
         $(`#${other}_pdf_font_mode`).val(settings.pdfFontMode);
         applyPdfFontModeUI(other, settings.pdfFontMode);
+    });
+
+    $(`#${prefix}_pdf_custom_font_upload_btn`).on('click', () => {
+        $(`#${prefix}_pdf_custom_font_file`).trigger('click');
+    });
+
+    const syncCustomFontFileStatus = (fileName) => {
+        ['pce_panel', 'pce_popup'].forEach(p => {
+            $(`#${p}_pdf_custom_font_file_status`).text(fileName ? `已选择：${fileName}` : '未上传本地字体文件');
+            $(`#${p}_pdf_custom_font_clear_btn`).toggle(Boolean(fileName));
+        });
+    };
+
+    $(`#${prefix}_pdf_custom_font_file`).on('change', async function () {
+        const file = this.files && this.files[0];
+        if (!file) return;
+        try {
+            const saved = await saveCustomPdfFontFile(file);
+            if (saved) {
+                settings.pdfCustomFontName = saved.name;
+                saveSettings();
+                syncCustomFontFileStatus(saved.name);
+                toastr.success(`已加载 PDF 字体文件：${saved.name}`);
+            }
+        } catch (err) {
+            toastr.error(`读取字体文件失败：${err?.message || err}`);
+        } finally {
+            this.value = '';
+        }
+    });
+
+    $(`#${prefix}_pdf_custom_font_clear_btn`).on('click', async () => {
+        await clearCustomPdfFontFile();
+        settings.pdfCustomFontName = '';
+        saveSettings();
+        syncCustomFontFileStatus('');
+        toastr.info('已清除本地上传的 PDF 字体文件');
     });
 
     $(`#${prefix}_pdf_redetect_font`).on('click', () => {

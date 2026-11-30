@@ -571,6 +571,35 @@ export function applySingleTagRule(text, item, action, collapsedBlocks, isMarkdo
     }
 }
 
+export function expandRegexReplacement(replaceStr, args) {
+    const rawReplace = String(replaceStr ?? '');
+    if (!rawReplace) return '';
+    const matched = String(args[0] ?? '');
+    const lastArg = args[args.length - 1];
+    const hasNamedGroups = typeof lastArg === 'object' && lastArg !== null;
+    const namedGroups = hasNamedGroups ? lastArg : null;
+    const offsetIdx = hasNamedGroups ? args.length - 3 : args.length - 2;
+    const captures = offsetIdx > 1 ? args.slice(1, offsetIdx) : [];
+
+    let rendered = rawReplace.replace(/\{\{match\}\}/gi, matched);
+    rendered = rendered.replace(/\$(?:\$|&|<([^>]+)>|(\d+))/g, (full, groupName, groupNum) => {
+        if (full === '$$') return '$';
+        if (full === '$&') return matched;
+        if (groupName !== undefined) {
+            return (namedGroups && namedGroups[groupName] !== undefined) ? String(namedGroups[groupName]) : '';
+        }
+        if (groupNum !== undefined) {
+            const idx = Number(groupNum);
+            if (idx === 0) return matched;
+            return (idx >= 1 && idx <= captures.length && captures[idx - 1] !== undefined)
+                ? String(captures[idx - 1])
+                : '';
+        }
+        return full;
+    });
+    return rendered;
+}
+
 export function parseMessage(rawText, isMarkdownExport = false, scanState = null) {
     let text = rawText || '';
     const collapsedBlocks = [];
@@ -582,7 +611,11 @@ export function parseMessage(rawText, isMarkdownExport = false, scanState = null
     const rawHtmlAction = rawHtmlItem ? getTagAction(rawHtmlItem, presetCfg) : 'apply';
     text = extractHtmlWidgets(text, widgets, rawHtmlAction, collapsedBlocks, isMarkdownExport);
 
-    const standaloneTags = tags.filter(item => !item.matchedRegex && item.type !== 'raw_html');
+    const standaloneTags = tags.filter(item => {
+        if (item.type === 'raw_html') return false;
+        if (!item.matchedRegex) return true;
+        return getRuleAction(item.matchedRegex, presetCfg) === 'keep';
+    });
 
     standaloneTags.forEach(item => {
         const action = getTagAction(item, presetCfg);
@@ -633,10 +666,9 @@ export function parseMessage(rawText, isMarkdownExport = false, scanState = null
 
             text = text.replace(regex, (...args) => {
                 const matched = args[0];
+                const expanded = expandRegexReplacement(replaceStr, args);
                 if (script.isBeautify) {
-                    let rendered = replaceStr.replace(/\{\{match\}\}/gi, matched);
-                    rendered = rendered.replace(/\$(\d+)/g, (_, n) => args[Number(n)] ?? '');
-                    return rendered;
+                    return expanded;
                 } else {
                     if (!isMarkdownExport && matched.trim()) {
                         collapsedBlocks.push({
@@ -644,7 +676,7 @@ export function parseMessage(rawText, isMarkdownExport = false, scanState = null
                             content: escapeHtml(matched.trim())
                         });
                     }
-                    return replaceStr;
+                    return expanded;
                 }
             });
 

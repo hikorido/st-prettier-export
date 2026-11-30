@@ -602,13 +602,304 @@ export async function resolveHmThemeFonts() {
     return cachedHmFontOverlay;
 }
 
+export const PDF_FONT_PRESETS = [
+    {
+        id: 'tavern',
+        label: '匹配当前酒馆字体',
+        family: '',
+        importCss: ''
+    },
+    {
+        id: 'kinghwa',
+        label: '京华老宋（经典小说衬线）',
+        family: '"KingHwaOldSong", "Songti SC", "STSongti-SC-Regular", "Noto Serif SC", "SimSun", serif',
+        importCss: DEFAULT_FALLBACK_FONT_IMPORT
+    },
+    {
+        id: 'serif',
+        label: '经典宋体 / 思源宋体（书卷衬线）',
+        family: '"Songti SC", "STSongti-SC-Regular", "STSong", "Noto Serif SC", "Source Han Serif SC", "SimSun", "NSimSun", serif',
+        importCss: ''
+    },
+    {
+        id: 'kai',
+        label: '传统楷体 / 霞鹜文楷（温润楷书）',
+        family: '"Kaiti SC", "STKaitiSC-Regular", "STKaiti", "KaiTi", "LXGW WenKai", "DFKai-SB", serif',
+        importCss: '@import url("https://fontsapi.zeoseven.com/292/main/result.css");'
+    },
+    {
+        id: 'fangsong',
+        label: '古籍仿宋（清雅古风）',
+        family: '"STFangsong", "FangSong", "FangSong_GB2312", "Songti SC", serif',
+        importCss: ''
+    },
+    {
+        id: 'sans',
+        label: '现代黑体 / 苹方（清爽无衬线）',
+        family: '"PingFang SC", "Heiti SC", "STHeitiSC-Light", "Microsoft YaHei", "Noto Sans SC", "Source Han Sans SC", sans-serif',
+        importCss: ''
+    },
+    {
+        id: 'custom',
+        label: '自定义字体（上传字体文件 / 在线导入）',
+        family: '',
+        importCss: ''
+    }
+];
+
+const PCE_PDF_FONT_DB = 'pce-pdf-font-db';
+const PCE_PDF_FONT_STORE = 'files';
+const PCE_PDF_FONT_KEY = 'custom_pdf_font';
+let cachedCustomPdfFont = null;
+
+function openPcePdfFontDb() {
+    return new Promise(resolve => {
+        if (typeof indexedDB === 'undefined') {
+            resolve(null);
+            return;
+        }
+        try {
+            const req = indexedDB.open(PCE_PDF_FONT_DB, 1);
+            req.onupgradeneeded = () => {
+                const db = req.result;
+                if (!db.objectStoreNames.contains(PCE_PDF_FONT_STORE)) {
+                    db.createObjectStore(PCE_PDF_FONT_STORE);
+                }
+            };
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => resolve(null);
+            req.onblocked = () => resolve(null);
+        } catch {
+            resolve(null);
+        }
+    });
+}
+
+export async function saveCustomPdfFontFile(file) {
+    if (!file) return null;
+    const arrayBuffer = await file.arrayBuffer();
+    const bytes = new Uint8Array(arrayBuffer);
+    const record = {
+        name: String(file.name || 'custom-font.ttf'),
+        bytes,
+        updatedAt: Date.now()
+    };
+    cachedCustomPdfFont = record;
+    const db = await openPcePdfFontDb();
+    if (db) {
+        await new Promise(resolve => {
+            try {
+                const tx = db.transaction(PCE_PDF_FONT_STORE, 'readwrite');
+                tx.objectStore(PCE_PDF_FONT_STORE).put(record, PCE_PDF_FONT_KEY);
+                tx.oncomplete = () => { try { db.close(); } catch {} resolve(); };
+                tx.onerror = () => { try { db.close(); } catch {} resolve(); };
+            } catch {
+                try { db.close(); } catch {}
+                resolve();
+            }
+        });
+    }
+    return record;
+}
+
+export async function readCustomPdfFontFile() {
+    if (cachedCustomPdfFont && cachedCustomPdfFont.bytes?.byteLength > 0) {
+        return cachedCustomPdfFont;
+    }
+    const db = await openPcePdfFontDb();
+    if (!db) return null;
+    return new Promise(resolve => {
+        try {
+            const tx = db.transaction(PCE_PDF_FONT_STORE, 'readonly');
+            const getReq = tx.objectStore(PCE_PDF_FONT_STORE).get(PCE_PDF_FONT_KEY);
+            tx.oncomplete = () => {
+                try { db.close(); } catch {}
+                const res = getReq.result || null;
+                if (res && res.bytes) {
+                    res.bytes = res.bytes instanceof Uint8Array ? res.bytes : new Uint8Array(res.bytes);
+                    cachedCustomPdfFont = res;
+                    resolve(res);
+                } else {
+                    resolve(null);
+                }
+            };
+            tx.onerror = () => { try { db.close(); } catch {} resolve(null); };
+        } catch {
+            try { db.close(); } catch {}
+            resolve(null);
+        }
+    });
+}
+
+export async function clearCustomPdfFontFile() {
+    cachedCustomPdfFont = null;
+    const db = await openPcePdfFontDb();
+    if (!db) return;
+    await new Promise(resolve => {
+        try {
+            const tx = db.transaction(PCE_PDF_FONT_STORE, 'readwrite');
+            tx.objectStore(PCE_PDF_FONT_STORE).delete(PCE_PDF_FONT_KEY);
+            tx.oncomplete = () => { try { db.close(); } catch {} resolve(); };
+            tx.onerror = () => { try { db.close(); } catch {} resolve(); };
+        } catch {
+            try { db.close(); } catch {}
+            resolve();
+        }
+    });
+}
+
+async function extractBinaryFromHmStoredSlot(slot) {
+    if (!slot) return null;
+    const candidates = [slot.data, slot.buffer, slot.file, slot.blob, slot.arrayBuffer];
+    for (const c of candidates) {
+        if (!c) continue;
+        try {
+            if (c instanceof Uint8Array && c.byteLength > 64) return c;
+            if (c instanceof ArrayBuffer && c.byteLength > 64) return new Uint8Array(c);
+            if (ArrayBuffer.isView(c) && c.byteLength > 64) {
+                return new Uint8Array(c.buffer, c.byteOffset, c.byteLength);
+            }
+            if (typeof c.arrayBuffer === 'function') {
+                const ab = await c.arrayBuffer();
+                if (ab && ab.byteLength > 64) return new Uint8Array(ab);
+            }
+            if (typeof c === 'string' && /^data:[^;]+;base64,/i.test(c)) {
+                const b64 = c.slice(c.indexOf(';base64,') + 8);
+                const bin = atob(b64);
+                if (bin.length > 64) {
+                    const out = new Uint8Array(bin.length);
+                    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i) & 0xff;
+                    return out;
+                }
+            }
+        } catch {}
+    }
+    return null;
+}
+
+async function tryFetchDirectFontBytes(rawInput) {
+    const raw = String(rawInput || '').trim();
+    if (!raw) return null;
+    let url = '';
+    if (/^https?:\/\/\S+\.(?:ttf|otf|ttc|woff)(?:\?\S*)?$/i.test(raw)) {
+        url = raw;
+    } else {
+        const m = raw.match(/url\(\s*(['"]?)(https?:\/\/[^)'"]+\.(?:ttf|otf|ttc|woff)(?:\?[^)'"]*)?)\1\s*\)/i);
+        if (m && m[2]) url = m[2];
+    }
+    if (!url) return null;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+    try {
+        const res = await fetch(url, { signal: controller.signal });
+        if (!res.ok) return null;
+        const ab = await res.arrayBuffer();
+        return ab && ab.byteLength > 64 ? new Uint8Array(ab) : null;
+    } catch {
+        return null;
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+export async function ensurePdfFontLoadedInDom(bodyFontFamily, importedCss, customFontBytes = null) {
+    if ( typeof document === 'undefined' ) return bodyFontFamily;
+    let activeFamily = bodyFontFamily;
+
+    if (customFontBytes && customFontBytes.byteLength > 64 && typeof window.FontFace === 'function') {
+        try {
+            const alias = 'PCE_Custom_PDF_Font';
+            const ab = customFontBytes.buffer.slice(
+                customFontBytes.byteOffset,
+                customFontBytes.byteOffset + customFontBytes.byteLength
+            );
+            const face = new window.FontFace(alias, ab);
+            await face.load();
+            document.fonts.add(face);
+            activeFamily = mergeFontFamilies(`"${alias}"`, activeFamily);
+        } catch {}
+    }
+
+    if (importedCss) {
+        let styleEl = document.getElementById('pce_pdf_font_loader_style');
+        if (!styleEl) {
+            styleEl = document.createElement('style');
+            styleEl.id = 'pce_pdf_font_loader_style';
+            document.head.appendChild(styleEl);
+        }
+        if (styleEl.textContent !== importedCss) {
+            styleEl.textContent = importedCss;
+        }
+    }
+
+    if (document.fonts && typeof document.fonts.load === 'function') {
+        const families = splitFontFamilyList(activeFamily)
+            .map(f => stripFontQuotes(f))
+            .filter(f => f && !GENERIC_FONT_FAMILIES.has(f.toLowerCase()) && !isIconFontName(f));
+        const sampleText = '上官渡景和年间夜雨未歇运气不错第层目录0123456789ABCabc';
+        for (const fam of families.slice(0, 3)) {
+            try {
+                await Promise.race([
+                    document.fonts.load(`16px "${fam}"`, sampleText),
+                    new Promise(r => setTimeout(r, 3200))
+                ]);
+            } catch {}
+        }
+    }
+
+    return activeFamily;
+}
+
 export async function buildFontConfigForTargetAsync(target = 'html') {
     const isPdf = target === 'pdf';
     const fontMode = isPdf ? settings.pdfFontMode : settings.htmlFontMode;
-    if (fontMode !== 'custom') {
+    if (fontMode === 'tavern' || !isPdf) {
         await resolveHmThemeFonts();
     }
-    return buildFontConfigForTarget(target);
+    if (!isPdf) {
+        return buildFontConfigForTarget('html');
+    }
+
+    const baseConfig = buildFontConfigForTarget('pdf');
+    let customFontBytes = null;
+
+    if (fontMode === 'custom') {
+        const uploaded = await readCustomPdfFontFile();
+        if (uploaded && uploaded.bytes?.byteLength > 64) {
+            customFontBytes = uploaded.bytes;
+        } else if (settings.pdfCustomFontImport) {
+            customFontBytes = await tryFetchDirectFontBytes(settings.pdfCustomFontImport);
+        }
+    } else if (fontMode === 'tavern') {
+        const hmStored = await readHmFontFilesDb();
+        if (hmStored) {
+            if (hmStored?.setting?.type === 'upload') {
+                customFontBytes = await extractBinaryFromHmStoredSlot(hmStored);
+            } else if (hmStored?.setting?.type === 'network' && hmStored.setting.url) {
+                customFontBytes = await tryFetchDirectFontBytes(hmStored.setting.url);
+            }
+        }
+        // In PDF mode, preserve live HMFont_ runtime family at the front so canvas can render it directly!
+        const targetEl = pickTavernFontElement();
+        const rawLiveFF = targetEl ? (getComputedStyle(targetEl).fontFamily || '') : '';
+        if (rawLiveFF && /HMFont_/i.test(rawLiveFF)) {
+            baseConfig.bodyFontFamily = mergeFontFamilies(rawLiveFF, baseConfig.bodyFontFamily);
+        }
+    }
+
+    const resolvedFamily = await ensurePdfFontLoadedInDom(
+        baseConfig.bodyFontFamily,
+        baseConfig.importedCss,
+        customFontBytes
+    );
+
+    return {
+        ...baseConfig,
+        bodyFontFamily: resolvedFamily,
+        uiFontFamily: '"PingFang SC", "Heiti SC", "STHeitiSC-Light", "Microsoft YaHei", "Noto Sans SC", sans-serif',
+        customFontBytes,
+        fontMode
+    };
 }
 
 export async function buildHtmlFontConfigAsync() {
@@ -640,6 +931,18 @@ export function buildFontConfigForTarget(target = 'html') {
     const rawCustomFamily = isPdf ? settings.pdfCustomFontFamily : settings.htmlCustomFontFamily;
 
     const fallback = (rawFallback || '').trim() || DEFAULT_FALLBACK_FONT;
+
+    if (isPdf && fontMode !== 'tavern' && fontMode !== 'custom') {
+        const preset = PDF_FONT_PRESETS.find(p => p.id === fontMode);
+        if (preset && preset.family) {
+            const bodyFontFamily = mergeFontFamilies(preset.family, fallback);
+            return {
+                bodyFontFamily,
+                importedCss: appendFallbackOnlineFontImport(bodyFontFamily, preset.importCss || '')
+            };
+        }
+    }
+
     if (fontMode === 'custom') {
         const { css, extractedFamily } = normalizeCustomFontImport(rawCustomImport);
         const customFamily = (rawCustomFamily || '').trim() || extractedFamily;
