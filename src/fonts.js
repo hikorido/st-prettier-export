@@ -532,7 +532,7 @@ async function resolveHmNetworkInput(rawInput, roleLabel) {
     };
 }
 
-async function resolveHmThemeFonts() {
+export async function resolveHmThemeFonts() {
     const targetEl = pickTavernFontElement();
     const targetFF = targetEl ? (getComputedStyle(targetEl).fontFamily || '') : '';
     const bodyFF = document.body ? (getComputedStyle(document.body).fontFamily || '') : '';

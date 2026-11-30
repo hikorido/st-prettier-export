@@ -6,7 +6,7 @@ import {
     syncPresetConfigs,
 } from './settings.js';
 import { escapeHtml, escapeAttr } from './utils.js';
-import { normalizeCustomFontImport, detectTavernFontInfo } from './fonts.js';
+import { normalizeCustomFontImport, detectTavernFontInfo, resolveHmThemeFonts } from './fonts.js';
 import {
     HTML_THEME_PRESETS,
     normalizeHtmlThemeId,
