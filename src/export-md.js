@@ -38,13 +38,12 @@ export function exportAsMarkdown() {
     }
 
     const rangeText = buildRangeLabel(selectedLayers);
-    const mdLines = [
-        `# ${name2} - 聊天记录存档`,
-        `> 存档日期：${dateStr} · ${rangeText} · 共 ${exportedMsgCount} 条记录`,
-        '',
+    const mdParts = [
+        `# ${name2} - 聊天记录存档\n> 存档日期：${dateStr} · ${rangeText} · 共 ${exportedMsgCount} 条记录\n\n`,
         ...bodyMd
     ];
+    bodyMd.length = 0;
 
-    downloadFile(`${name2}_${dateStr}.md`, mdLines.join('\n'), 'text/markdown;charset=utf-8');
+    downloadFile(`${name2}_${dateStr}.md`, mdParts, 'text/markdown;charset=utf-8');
 }
 

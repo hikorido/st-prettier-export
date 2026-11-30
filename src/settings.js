@@ -83,7 +83,7 @@ export function getBasePresetName(name) {
         .toLowerCase();
 }
 
-export function syncPresetConfigs() {
+export function syncPresetConfigs({ save = true } = {}) {
     const { name, existingNames } = getActivePresetInfo();
     let changed = false;
 
@@ -106,8 +106,6 @@ export function syncPresetConfigs() {
             }
             : { ruleActions: {}, tagActions: {}, updatedAt: Date.now() };
         changed = true;
-    } else if (name && settings.presetConfigs[name]) {
-        settings.presetConfigs[name].updatedAt = Date.now();
     }
 
     if (existingNames.size > 0) {
@@ -119,7 +117,7 @@ export function syncPresetConfigs() {
         });
     }
 
-    if (changed) saveSettings();
+    if (changed && save) saveSettings();
     return name ? settings.presetConfigs[name] : null;
 }
 

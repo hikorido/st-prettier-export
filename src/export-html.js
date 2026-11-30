@@ -374,10 +374,9 @@ if (e.key === 'Escape') document.body.classList.remove('toc-open');
 });`;
     }
 
-    const bodyHtml = renderedTurns.map(t => t.html).join('\n');
     const rangeText = buildRangeLabel(selectedLayers);
 
-    const fullHtml = `<!DOCTYPE html>
+    const headPart = `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
@@ -462,7 +461,9 @@ body { font-size: 16px; line-height: 1.75; }
     <h1>${escapeHtml(name2)}</h1>
     <div class="meta">存档日期：${dateStr} · ${escapeHtml(rangeText)} · 共 ${exportedMsgCount} 条记录</div>
 </header>
-<main>${bodyHtml}</main>
+<main>`;
+
+    const tailPart = `</main>
 </div>
 <script>${tocScriptHtml}
 (function() {
@@ -576,6 +577,14 @@ document.querySelectorAll('.pce-widget-frame').forEach(bindFrameResize);
 </body>
 </html>`;
 
-    downloadFile(`${name2}_${dateStr}.html`, fullHtml, 'text/html;charset=utf-8');
+    const blobParts = [headPart];
+    for (let i = 0; i < renderedTurns.length; i++) {
+        if (i > 0) blobParts.push('\n');
+        blobParts.push(renderedTurns[i].html);
+    }
+    blobParts.push(tailPart);
+    renderedTurns.length = 0;
+
+    downloadFile(`${name2}_${dateStr}.html`, blobParts, 'text/html;charset=utf-8');
 }
 

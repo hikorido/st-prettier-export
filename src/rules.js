@@ -195,10 +195,14 @@ export function getRuleAction(script, presetCfg) {
 export function setRuleAction(script, action, presetCfg) {
     const key = script.ruleKey || getRuleKey(script);
     if (script.scope === '预设' && presetCfg) {
+        if (presetCfg.ruleActions[key] === action) return false;
         presetCfg.ruleActions[key] = action;
         presetCfg.updatedAt = Date.now();
+        return true;
     } else {
+        if (settings.ruleActions[key] === action) return false;
         settings.ruleActions[key] = action;
+        return true;
     }
 }
 
@@ -225,10 +229,14 @@ export function getTagAction(tagItem, presetCfg) {
 
 export function setTagAction(key, isUserOnly, action, presetCfg) {
     if (!isUserOnly && presetCfg) {
+        if (presetCfg.tagActions[key] === action) return false;
         presetCfg.tagActions[key] = action;
         presetCfg.updatedAt = Date.now();
+        return true;
     } else {
+        if (settings.tagActions[key] === action) return false;
         settings.tagActions[key] = action;
+        return true;
     }
 }
 
@@ -280,11 +288,12 @@ export function scanChatState() {
     const { chat } = SillyTavern.getContext();
     const messages = Array.isArray(chat) ? chat.filter(m => !m.is_system) : [];
     const layerInfo = buildChatLayers(messages);
-    const presetCfg = syncPresetConfigs();
+    const presetCfg = syncPresetConfigs({ save: false });
     const { displayScripts, ignoredScripts } = getCategorizedRegexScripts(messages);
     const tagMap = new Map();
     const topLevelKeys = new Set();
     const childKeyMap = new Map();
+    let mutated = false;
 
     const ensureTag = (type, rawName, displayOverride = null) => {
         const lower = rawName.toLowerCase();
@@ -438,13 +447,17 @@ export function scanChatState() {
 
         if (!item.matchedRegex) {
             const action = getTagAction(item, presetCfg);
-            setTagAction(item.key, item.isUserOnly, action, presetCfg);
+            if (setTagAction(item.key, item.isUserOnly, action, presetCfg)) {
+                mutated = true;
+            }
         }
     });
 
     displayScripts.forEach(s => {
         const action = getRuleAction(s, presetCfg);
-        setRuleAction(s, action, presetCfg);
+        if (setRuleAction(s, action, presetCfg)) {
+            mutated = true;
+        }
     });
 
     return {
@@ -452,7 +465,8 @@ export function scanChatState() {
         displayScripts,
         ignoredScripts,
         presetCfg,
-        layerInfo
+        layerInfo,
+        mutated
     };
 }
 

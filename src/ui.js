@@ -116,9 +116,11 @@ function renderUnifiedRulesList(containerSelector) {
     const container = $(containerSelector);
     if (!container.length) return;
     const scanState = scanChatState();
-    const { tags, displayScripts, ignoredScripts, presetCfg, layerInfo } = scanState;
+    const { tags, displayScripts, ignoredScripts, presetCfg, layerInfo, mutated } = scanState;
     const { name: activePresetName } = getActivePresetInfo();
-    saveSettings();
+    if (mutated) {
+        saveSettings();
+    }
     syncLayerInputsUI(layerInfo, scanState);
 
     const standaloneTags = tags.filter(t => !t.matchedRegex);

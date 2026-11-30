@@ -85,13 +85,19 @@ export function escapeRegExp(str) {
 
 
 export function downloadFile(filename, content, mimeType) {
-    const blob = new Blob([content], { type: mimeType });
+    const parts = Array.isArray(content) ? content : [content];
+    const blob = new Blob(parts, { type: mimeType });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
+    a.style.display = 'none';
     a.href = url;
     a.download = filename;
     document.body.appendChild(a);
     a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    setTimeout(() => {
+        if (a.parentNode) {
+            a.parentNode.removeChild(a);
+        }
+        URL.revokeObjectURL(url);
+    }, 60000);
 }
