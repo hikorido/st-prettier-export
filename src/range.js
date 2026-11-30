@@ -1,3 +1,4 @@
+import { settings } from './settings.js';
 import { parseMessage, formatContentWithWidgets } from './rules.js';
 
 export const exportRangeState = {

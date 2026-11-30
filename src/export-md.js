@@ -1,7 +1,7 @@
 import { settings, syncPresetConfigs } from './settings.js';
 import { downloadFile } from './utils.js';
 import { scanChatState, parseMessage } from './rules.js';
-import { syncExportRangeWithChat, getExportLayers } from './range.js';
+import { syncExportRangeWithChat, getExportLayers, buildRangeLabel } from './range.js';
 
 export function exportAsMarkdown() {
     const { chat, name1, name2 } = SillyTavern.getContext();

@@ -1,5 +1,5 @@
-import { settings, getActivePresetInfo } from './settings.js';
-import { escapeHtml, escapeRegExp } from './utils.js';
+import { settings, getActivePresetInfo, syncPresetConfigs } from './settings.js';
+import { escapeHtml, escapeAttr, escapeRegExp } from './utils.js';
 
 export function getPresetRegexScripts(ctx) {
     const collected = [];

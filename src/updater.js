@@ -1,4 +1,5 @@
-import { EXT_PATH } from './settings.js';
+import { EXT_NAME, EXT_PATH } from './settings.js';
+import { escapeAttr } from './utils.js';
 
 let resolvedExtTarget = { extensionName: EXT_PATH, global: false };
 

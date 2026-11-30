@@ -2,6 +2,7 @@ import {
     DEFAULT_FALLBACK_FONT,
     settings,
     saveSettings,
+    getActivePresetInfo,
     syncPresetConfigs,
 } from './settings.js';
 import { escapeHtml, escapeAttr } from './utils.js';
@@ -22,6 +23,7 @@ import {
 } from './rules.js';
 import {
     exportRangeState,
+    getChatKey,
     fillContiguousRangeSet,
     setContiguousLayerRange,
     updateRangeBoundsFromSelection,

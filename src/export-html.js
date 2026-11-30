@@ -9,7 +9,7 @@ import {
     buildHtmlThemeCssRule,
 } from './themes.js';
 import { scanChatState, parseMessage, formatContentWithWidgets } from './rules.js';
-import { syncExportRangeWithChat, getExportLayers, getLayerPreviewText } from './range.js';
+import { syncExportRangeWithChat, getExportLayers, getLayerPreviewText, buildRangeLabel } from './range.js';
 
 function resolveAvatarUrlForMessage(m, ctx) {
     if (!m) return '';

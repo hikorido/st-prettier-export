@@ -1,4 +1,4 @@
-import { DEFAULT_FALLBACK_FONT_IMPORT, settings } from './settings.js';
+import { DEFAULT_FALLBACK_FONT, DEFAULT_FALLBACK_FONT_IMPORT, settings } from './settings.js';
 
 const GENERIC_FONT_FAMILIES = new Set([
     'serif', 'sans-serif', 'monospace', 'cursive', 'fantasy',
