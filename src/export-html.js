@@ -428,15 +428,15 @@ details pre { white-space: pre-wrap; word-break: break-all; margin: 8px 0 0; fon
 body.hide-user .msg.user { display: none; }
 body.hide-widgets .widget-box { display: none; }
 body.hide-layer-nav .layer-nav { display: none; }
-.layer-nav { position: fixed; right: 16px; bottom: 20px; z-index: 120; display: flex; flex-direction: column; gap: 6px; }
-.layer-nav-btn { width: 36px; height: 36px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 50%; display: flex; align-items: center; justify-content: center; padding: 0; cursor: pointer; opacity: 0.85; transition: opacity 0.15s, background 0.15s, border-color 0.15s; }
+.layer-nav { position: fixed; right: 24px; bottom: 22vh; z-index: 120; display: flex; flex-direction: column; gap: 8px; }
+.layer-nav-btn { width: 38px; height: 38px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 50%; display: flex; align-items: center; justify-content: center; padding: 0; cursor: pointer; opacity: 0.85; transition: opacity 0.15s, background 0.15s, border-color 0.15s; }
 .layer-nav-btn:hover:not(:disabled) { opacity: 1; background: var(--user-bg); border-color: var(--accent, var(--text)); }
 .layer-nav-btn:disabled { opacity: 0.3; cursor: default; }
 .layer-nav-btn svg { width: 15px; height: 15px; stroke: currentColor; stroke-width: 2; fill: none; stroke-linecap: round; stroke-linejoin: round; }
 @media (max-width: 600px) {
 body { font-size: 16px; line-height: 1.75; }
 .container { padding: 48px 16px 60px; }
-.layer-nav { right: 12px; bottom: 16px; }
+.layer-nav { right: 20px; bottom: 24vh; }
 }
 </style>
 </head>
@@ -454,8 +454,8 @@ body { font-size: 16px; line-height: 1.75; }
 </div>
 </div>
 <div class="layer-nav" id="pce-layer-nav" aria-label="楼层快速跳转">
-<button type="button" class="layer-nav-btn" id="pce-nav-prev" aria-label="上一层" title="上一层"><svg viewBox="0 0 24 24"><polyline points="18 15 12 9 6 15"></polyline></svg></button>
-<button type="button" class="layer-nav-btn" id="pce-nav-next" aria-label="下一层" title="下一层"><svg viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"></polyline></svg></button>
+<button type="button" class="layer-nav-btn" id="pce-nav-prev" aria-label="上一层" title="上一层 (←)"><svg viewBox="0 0 24 24"><polyline points="18 15 12 9 6 15"></polyline></svg></button>
+<button type="button" class="layer-nav-btn" id="pce-nav-next" aria-label="下一层" title="下一层 (→)"><svg viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"></polyline></svg></button>
 </div>
 <div class="container">
 <header>
@@ -502,6 +502,20 @@ function jumpLayer(delta) {
 }
 prevBtn.addEventListener('click', () => jumpLayer(-1));
 nextBtn.addEventListener('click', () => jumpLayer(1));
+document.addEventListener('keydown', (e) => {
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable)) return;
+    const sel = window.getSelection ? window.getSelection() : null;
+    if (sel && !sel.isCollapsed) return;
+    if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        jumpLayer(-1);
+    } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        jumpLayer(1);
+    }
+});
 let navTicking = false;
 window.addEventListener('scroll', () => {
     if (!navTicking) {
