@@ -602,11 +602,21 @@ export async function resolveHmThemeFonts() {
     return cachedHmFontOverlay;
 }
 
-export async function buildHtmlFontConfigAsync() {
-    if (settings.htmlFontMode !== 'custom') {
+export async function buildFontConfigForTargetAsync(target = 'html') {
+    const isPdf = target === 'pdf';
+    const fontMode = isPdf ? settings.pdfFontMode : settings.htmlFontMode;
+    if (fontMode !== 'custom') {
         await resolveHmThemeFonts();
     }
-    return buildHtmlFontConfig();
+    return buildFontConfigForTarget(target);
+}
+
+export async function buildHtmlFontConfigAsync() {
+    return buildFontConfigForTargetAsync('html');
+}
+
+export async function buildPdfFontConfigAsync() {
+    return buildFontConfigForTargetAsync('pdf');
 }
 
 export function appendFallbackOnlineFontImport(bodyFontFamily, importedCss) {
@@ -622,11 +632,17 @@ export function appendFallbackOnlineFontImport(bodyFontFamily, importedCss) {
         : DEFAULT_FALLBACK_FONT_IMPORT;
 }
 
-export function buildHtmlFontConfig() {
-    const fallback = (settings.htmlFallbackFont || '').trim() || DEFAULT_FALLBACK_FONT;
-    if (settings.htmlFontMode === 'custom') {
-        const { css, extractedFamily } = normalizeCustomFontImport(settings.htmlCustomFontImport);
-        const customFamily = (settings.htmlCustomFontFamily || '').trim() || extractedFamily;
+export function buildFontConfigForTarget(target = 'html') {
+    const isPdf = target === 'pdf';
+    const fontMode = isPdf ? settings.pdfFontMode : settings.htmlFontMode;
+    const rawFallback = isPdf ? settings.pdfFallbackFont : settings.htmlFallbackFont;
+    const rawCustomImport = isPdf ? settings.pdfCustomFontImport : settings.htmlCustomFontImport;
+    const rawCustomFamily = isPdf ? settings.pdfCustomFontFamily : settings.htmlCustomFontFamily;
+
+    const fallback = (rawFallback || '').trim() || DEFAULT_FALLBACK_FONT;
+    if (fontMode === 'custom') {
+        const { css, extractedFamily } = normalizeCustomFontImport(rawCustomImport);
+        const customFamily = (rawCustomFamily || '').trim() || extractedFamily;
         const bodyFontFamily = mergeFontFamilies(customFamily, fallback);
         return {
             bodyFontFamily,
@@ -639,4 +655,8 @@ export function buildHtmlFontConfig() {
         bodyFontFamily,
         importedCss: appendFallbackOnlineFontImport(bodyFontFamily, detected.importedCss)
     };
+}
+
+export function buildHtmlFontConfig() {
+    return buildFontConfigForTarget('html');
 }
