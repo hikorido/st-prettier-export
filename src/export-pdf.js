@@ -1,6 +1,5 @@
 import { settings } from './settings.js';
-import { escapeHtml, escapeAttr, downloadFile } from './utils.js';
-import { buildPdfFontConfigAsync } from './fonts.js';
+import { downloadFile } from './utils.js';
 import {
     HTML_THEME_PRESETS,
     normalizeHtmlThemeId,
@@ -10,17 +9,14 @@ import { scanChatState, parseMessage } from './rules.js';
 import { getExportLayers, buildRangeLabel } from './range.js';
 import { resolveAvatarUrlForMessage, fetchAvatarDataUrl } from './export-html.js';
 
-const MOBILE_PDF_WIDTH_PX = 375;
-const MOBILE_PDF_PAGE_HEIGHT_PX = 667;
+// Mobile portrait dimensions in PDF points (1pt = 1/72 inch, exact 9:16 iPhone screen aspect)
+const PAGE_W = 375;
+const PAGE_H = 667;
 const PAD_X = 20;
 const PAD_TOP = 32;
-const PAD_BOTTOM = 28;
-const FOOTER_H = 26;
-const CONTENT_W = MOBILE_PDF_WIDTH_PX - PAD_X * 2;
-const PX_TO_PT = 72 / 96; // 375px -> 281.25pt, 667px -> 500.25pt
-const RENDER_SCALE = 2;   // 2x Retina canvas
-const JPEG_QUALITY = 0.88;
-const SANS_FONT = '-apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
+const PAD_BOTTOM = 26;
+const FOOTER_H = 24;
+const CONTENT_W = PAGE_W - PAD_X * 2;
 
 function asciiBytes(str) {
     const len = str.length;
@@ -55,192 +51,131 @@ function decodeHtmlEntities(str) {
 }
 
 /**
- * Assemble a native multi-page PDF binary with embedded JPEG page canvases
- * and clickable internal Link annotations (/Subtype /Link /Dest).
+ * Convert CSS hex or rgb() color string to normalized PDF RGB triple "r g b" (0.000 - 1.000).
  */
-function buildPdfBinaryFromPages(pages, anchorTargetMap) {
-    let nextId = 3;
-    const pageRecords = pages.map(p => {
-        const pageObjId = nextId++;
-        const imgObjId = nextId++;
-        const contentObjId = nextId++;
-        const validLinks = (p.links || []).filter(l => anchorTargetMap.has(l.targetId));
-        const annotIds = validLinks.map(() => nextId++);
-        return {
-            ...p,
-            pageObjId,
-            imgObjId,
-            contentObjId,
-            validLinks,
-            annotIds
-        };
-    });
-
-    const totalObjects = nextId - 1;
-    const offsets = new Array(totalObjects + 1).fill(0);
-    const chunks = [];
-    let byteCursor = 0;
-
-    const pushBytes = (u8) => {
-        chunks.push(u8);
-        byteCursor += u8.byteLength;
-    };
-    const pushStr = (s) => {
-        pushBytes(asciiBytes(s));
-    };
-    const beginObj = (id) => {
-        offsets[id] = byteCursor;
-        pushStr(`${id} 0 obj\n`);
-    };
-    const endObj = () => {
-        pushStr('\nendobj\n');
-    };
-
-    pushBytes(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x0a, 0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a]));
-
-    beginObj(1);
-    pushStr('<< /Type /Catalog /Pages 2 0 R >>');
-    endObj();
-
-    const kidsRefs = pageRecords.map(r => `${r.pageObjId} 0 R`).join(' ');
-    beginObj(2);
-    pushStr(`<< /Type /Pages /Count ${pageRecords.length} /Kids [ ${kidsRefs} ] >>`);
-    endObj();
-
-    for (const rec of pageRecords) {
-        const wPt = (rec.widthPx * PX_TO_PT).toFixed(2);
-        const hPt = (rec.heightPx * PX_TO_PT).toFixed(2);
-        const annotsPart = rec.annotIds.length > 0
-            ? ` /Annots [ ${rec.annotIds.map(id => `${id} 0 R`).join(' ')} ]`
-            : '';
-
-        beginObj(rec.pageObjId);
-        pushStr(
-            `<< /Type /Page /Parent 2 0 R /MediaBox [ 0 0 ${wPt} ${hPt} ]` +
-            ` /Resources << /XObject << /Im0 ${rec.imgObjId} 0 R >> >>` +
-            ` /Contents ${rec.contentObjId} 0 R${annotsPart} >>`
-        );
-        endObj();
-
-        beginObj(rec.imgObjId);
-        pushStr(
-            `<< /Type /XObject /Subtype /Image /Width ${rec.canvasWidth} /Height ${rec.canvasHeight}` +
-            ` /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${rec.jpegBytes.byteLength} >>\nstream\n`
-        );
-        pushBytes(rec.jpegBytes);
-        pushStr('\nendstream');
-        endObj();
-
-        const contentStr = `q\n${wPt} 0 0 ${hPt} 0 0 cm\n/Im0 Do\nQ`;
-        const contentBytes = asciiBytes(contentStr);
-        beginObj(rec.contentObjId);
-        pushStr(`<< /Length ${contentBytes.byteLength} >>\nstream\n`);
-        pushBytes(contentBytes);
-        pushStr('\nendstream');
-        endObj();
-
-        for (let k = 0; k < rec.validLinks.length; k++) {
-            const link = rec.validLinks[k];
-            const annotId = rec.annotIds[k];
-            const target = anchorTargetMap.get(link.targetId);
-            const targetPageRec = pageRecords[target.pageIndex];
-            const targetPageHPt = targetPageRec.heightPx * PX_TO_PT;
-            const destTopPt = Math.max(0, targetPageHPt - Math.max(0, target.yPx - 10) * PX_TO_PT).toFixed(2);
-
-            const x1 = Math.max(0, link.x * PX_TO_PT).toFixed(2);
-            const y2 = Math.max(0, (rec.heightPx - link.y) * PX_TO_PT).toFixed(2);
-            const x2 = Math.max(0, (link.x + link.w) * PX_TO_PT).toFixed(2);
-            const y1 = Math.max(0, (rec.heightPx - (link.y + link.h)) * PX_TO_PT).toFixed(2);
-
-            beginObj(annotId);
-            pushStr(
-                `<< /Type /Annot /Subtype /Link /Rect [ ${x1} ${y1} ${x2} ${y2} ]` +
-                ` /Border [ 0 0 0 ] /Dest [ ${targetPageRec.pageObjId} 0 R /XYZ 0 ${destTopPt} null ] >>`
-            );
-            endObj();
+function cssColorToPdfRgb(colorStr, fallbackHex = '#000000') {
+    const s = String(colorStr || '').trim();
+    let r = 0, g = 0, b = 0;
+    const hexMatch = s.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+    if (hexMatch) {
+        const h = hexMatch[1];
+        if (h.length === 3) {
+            r = parseInt(h[0] + h[0], 16);
+            g = parseInt(h[1] + h[1], 16);
+            b = parseInt(h[2] + h[2], 16);
+        } else {
+            r = parseInt(h.slice(0, 2), 16);
+            g = parseInt(h.slice(2, 4), 16);
+            b = parseInt(h.slice(4, 6), 16);
+        }
+    } else {
+        const rgbMatch = s.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i);
+        if (rgbMatch) {
+            r = Number(rgbMatch[1]);
+            g = Number(rgbMatch[2]);
+            b = Number(rgbMatch[3]);
+        } else if (fallbackHex && fallbackHex !== colorStr) {
+            return cssColorToPdfRgb(fallbackHex, '#000000');
         }
     }
-
-    const xrefOffset = byteCursor;
-    pushStr(`xref\n0 ${totalObjects + 1}\n`);
-    pushStr('0000000000 65535 f \n');
-    for (let id = 1; id <= totalObjects; id++) {
-        const offStr = String(offsets[id]).padStart(10, '0');
-        pushStr(`${offStr} 00000 n \n`);
-    }
-    pushStr(`trailer\n<< /Size ${totalObjects + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`);
-
-    return chunks;
+    const rf = Math.max(0, Math.min(1, r / 255)).toFixed(3);
+    const gf = Math.max(0, Math.min(1, g / 255)).toFixed(3);
+    const bf = Math.max(0, Math.min(1, b / 255)).toFixed(3);
+    return `${rf} ${gf} ${bf}`;
 }
 
 /**
- * Load an image from DataURL into HTMLImageElement in memory (no DOM attachment).
+ * Encode a JavaScript string to UTF-16BE hex string <...> for PDF Type0 /Identity-H & /UniGB-UTF16-H fonts.
  */
-function loadImageFromDataUrl(dataUrl) {
-    if (!dataUrl) return Promise.resolve(null);
-    return new Promise(resolve => {
-        const img = new Image();
-        img.onload = () => resolve(img);
-        img.onerror = () => resolve(null);
-        img.src = dataUrl;
-    });
+function toUtf16BeHex(str) {
+    const s = String(str || '');
+    let hex = '<';
+    for (let i = 0; i < s.length; i++) {
+        const code = s.charCodeAt(i);
+        hex += code.toString(16).padStart(4, '0').toUpperCase();
+    }
+    hex += '>';
+    return hex;
 }
 
 /**
- * Extract readable structured lines from an HTML widget snippet without mounting any iframe or touching main DOM.
+ * Estimate visual character width in em units for precise vector line wrapping without DOM dependency.
  */
-function extractWidgetStructuredLines(widgetHtml) {
-    const parser = new DOMParser();
-    const doc = parser.parseFromString(String(widgetHtml || ''), 'text/html');
-    doc.querySelectorAll('script, style, noscript, svg').forEach(el => el.remove());
+function charWidthEm(ch) {
+    const code = ch.charCodeAt(0);
+    if (code <= 0x007f) {
+        if ('iIl1|!.,;:\'"`()[]{} '.includes(ch)) return 0.34;
+        if ('mwMW@%'.includes(ch)) return 0.78;
+        if (ch >= 'A' && ch <= 'Z') return 0.64;
+        return 0.54;
+    }
+    if (code === 0x201c || code === 0x201d || code === 0x2018 || code === 0x2019) {
+        return 0.55; // Curly quotes “ ” ‘ ’
+    }
+    if (code === 0x2014 || code === 0x2026) {
+        return 1.0;  // Em-dash — and ellipsis …
+    }
+    return 1.0; // CJK ideographs & fullwidth punctuation
+}
 
-    // Insert line breaks after block elements so text doesn't glue together
-    const blockTags = new Set(['DIV', 'P', 'LI', 'TR', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'SECTION', 'HEADER', 'FOOTER', 'ARTICLE', 'SUMMARY', 'DT', 'DD', 'BR', 'HR']);
-    const lines = [];
-    let currentLine = '';
+function measureTextWidthPt(str, fontSizePt) {
+    let em = 0;
+    const s = String(str || '');
+    for (let i = 0; i < s.length; i++) {
+        em += charWidthEm(s[i]);
+    }
+    return em * fontSizePt;
+}
 
-    const walk = (node) => {
-        if (!node) return;
-        if (node.nodeType === Node.TEXT_NODE) {
-            const txt = (node.nodeValue || '').replace(/\s+/g, ' ');
-            if (txt) currentLine += txt;
-            return;
+const PUNCT_NO_START = new Set([
+    '，', '。', '！', '？', '、', '；', '：', '”', '’', '）', '】', '》', '〉', '」', '』', '…', '—',
+    ',', '.', '!', '?', ';', ':', ')', ']', '}'
+]);
+
+function truncateSingleLinePt(text, maxWidthPt, fontSizePt) {
+    const clean = String(text || '').replace(/\s+/g, ' ').trim();
+    if (measureTextWidthPt(clean, fontSizePt) <= maxWidthPt) return clean;
+    const ellipsisW = measureTextWidthPt('…', fontSizePt);
+    let out = '';
+    let w = 0;
+    for (const ch of clean) {
+        const cw = charWidthEm(ch) * fontSizePt;
+        if (w + cw + ellipsisW > maxWidthPt) break;
+        out += ch;
+        w += cw;
+    }
+    return out + '…';
+}
+
+function wrapPlainLinesPt(text, maxWidthPt, fontSizePt) {
+    const rawLines = String(text || '').split('\n');
+    const out = [];
+    for (const raw of rawLines) {
+        const line = raw.trimEnd();
+        if (!line) {
+            out.push('');
+            continue;
         }
-        if (node.nodeType !== Node.ELEMENT_NODE) return;
-        const tag = node.tagName.toUpperCase();
-        if (tag === 'BR' || tag === 'HR') {
-            if (currentLine.trim()) lines.push(currentLine.trim());
-            currentLine = '';
-            return;
-        }
-        const isBlock = blockTags.has(tag);
-        if (isBlock && currentLine.trim()) {
-            lines.push(currentLine.trim());
-            currentLine = '';
-        }
-        for (const child of node.childNodes) {
-            walk(child);
-            if (node.tagName === 'TR' && child.nodeType === Node.ELEMENT_NODE) {
-                currentLine += '  ';
+        let cur = '';
+        let curW = 0;
+        for (const ch of line) {
+            const cw = charWidthEm(ch) * fontSizePt;
+            if (curW + cw > maxWidthPt && cur.length > 0 && !PUNCT_NO_START.has(ch)) {
+                out.push(cur);
+                cur = ch;
+                curW = cw;
+            } else {
+                cur += ch;
+                curW += cw;
             }
         }
-        if (isBlock && currentLine.trim()) {
-            lines.push(currentLine.trim());
-            currentLine = '';
-        }
-    };
-
-    walk(doc.body);
-    if (currentLine.trim()) lines.push(currentLine.trim());
-
-    return lines.filter(Boolean);
+        if (cur) out.push(cur);
+    }
+    return out;
 }
 
 /**
- * Tokenize a paragraph string into styled inline spans:
- * - **bold** -> weight: 'bold'
- * - *italic* -> style: 'italic', color: em
- * - “quote”  -> color: quote
+ * Tokenize paragraph into styled inline spans (**bold**, *italic*, “quote”).
  */
 function parseRichInlineSpans(text, themeVars) {
     const spans = [];
@@ -293,23 +228,9 @@ function parseRichInlineSpans(text, themeVars) {
     return spans;
 }
 
-const PUNCT_NO_START = new Set([
-    '，', '。', '！', '？', '、', '；', '：', '”', '’', '）', '】', '》', '〉', '」', '』', '…', '—',
-    ',', '.', '!', '?', ';', ':', ')', ']', '}'
-]);
-
-/**
- * Wrap styled inline spans into lines that fit within maxWidth using offscreen Canvas 2D measureText.
- */
-function wrapRichParagraphLines(ctx, paragraphText, maxWidth, fontFamily, fontSizePx, themeVars) {
+function wrapRichParagraphLinesPt(paragraphText, maxWidthPt, fontSizePt, themeVars) {
     const rawLines = String(paragraphText || '').split('\n');
     const outLines = [];
-
-    const buildFontStr = (span) => {
-        const stylePart = span.italic ? 'italic ' : '';
-        const weightPart = span.bold ? '600 ' : '';
-        return `${stylePart}${weightPart}${fontSizePx}px ${fontFamily}`;
-    };
 
     for (const rawLine of rawLines) {
         const trimmed = rawLine.trim();
@@ -322,9 +243,6 @@ function wrapRichParagraphLines(ctx, paragraphText, maxWidth, fontFamily, fontSi
         let curX = 0;
 
         for (const span of spans) {
-            const font = buildFontStr(span);
-            ctx.font = font;
-            // Split into atomic grapheme/word units (CJK char by char, ASCII words kept together unless too long)
             const units = span.text.match(/[\u0021-\u007e]+|\s+|[\s\S]/g) || [];
             let pendingText = '';
             let pendingW = 0;
@@ -335,7 +253,8 @@ function wrapRichParagraphLines(ctx, paragraphText, maxWidth, fontFamily, fontSi
                     text: pendingText,
                     x: curX,
                     w: pendingW,
-                    font,
+                    bold: span.bold,
+                    italic: span.italic,
                     color: span.color
                 });
                 curX += pendingW;
@@ -345,8 +264,8 @@ function wrapRichParagraphLines(ctx, paragraphText, maxWidth, fontFamily, fontSi
 
             const pushCharByChar = (str) => {
                 for (const ch of str) {
-                    const cw = ctx.measureText(ch).width;
-                    if (curX + pendingW + cw > maxWidth && (curSegments.length > 0 || pendingText.length > 0) && !PUNCT_NO_START.has(ch)) {
+                    const cw = charWidthEm(ch) * fontSizePt;
+                    if (curX + pendingW + cw > maxWidthPt && (curSegments.length > 0 || pendingText.length > 0) && !PUNCT_NO_START.has(ch)) {
                         flushPending();
                         outLines.push(curSegments);
                         curSegments = [];
@@ -358,12 +277,12 @@ function wrapRichParagraphLines(ctx, paragraphText, maxWidth, fontFamily, fontSi
             };
 
             for (const unit of units) {
-                const uw = ctx.measureText(unit).width;
-                if (uw > maxWidth) {
+                const uw = measureTextWidthPt(unit, fontSizePt);
+                if (uw > maxWidthPt) {
                     pushCharByChar(unit);
                     continue;
                 }
-                if (curX + pendingW + uw > maxWidth && (curSegments.length > 0 || pendingText.length > 0)) {
+                if (curX + pendingW + uw > maxWidthPt && (curSegments.length > 0 || pendingText.length > 0)) {
                     if (unit.length === 1 && PUNCT_NO_START.has(unit)) {
                         pendingText += unit;
                         pendingW += uw;
@@ -392,495 +311,723 @@ function wrapRichParagraphLines(ctx, paragraphText, maxWidth, fontFamily, fontSi
 }
 
 /**
- * Wrap plain text into string lines within maxWidth.
+ * Extract readable structured text lines from an HTML widget snippet without mounting any iframe.
  */
-function wrapPlainLines(ctx, text, maxWidth, fontStr) {
-    ctx.font = fontStr;
-    const rawLines = String(text || '').split('\n');
-    const out = [];
-    for (const raw of rawLines) {
-        const line = raw.trimEnd();
-        if (!line) {
-            out.push('');
-            continue;
+function extractWidgetStructuredLines(widgetHtml) {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(String(widgetHtml || ''), 'text/html');
+    doc.querySelectorAll('script, style, noscript, svg').forEach(el => el.remove());
+
+    const blockTags = new Set(['DIV', 'P', 'LI', 'TR', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'SECTION', 'HEADER', 'FOOTER', 'ARTICLE', 'SUMMARY', 'DT', 'DD', 'BR', 'HR']);
+    const lines = [];
+    let currentLine = '';
+
+    const walk = (node) => {
+        if (!node) return;
+        if (node.nodeType === Node.TEXT_NODE) {
+            const txt = (node.nodeValue || '').replace(/\s+/g, ' ');
+            if (txt) currentLine += txt;
+            return;
         }
-        let cur = '';
-        let curW = 0;
-        for (const ch of line) {
-            const cw = ctx.measureText(ch).width;
-            if (curW + cw > maxWidth && cur.length > 0 && !PUNCT_NO_START.has(ch)) {
-                out.push(cur);
-                cur = ch;
-                curW = cw;
-            } else {
-                cur += ch;
-                curW += cw;
+        if (node.nodeType !== Node.ELEMENT_NODE) return;
+        const tag = node.tagName.toUpperCase();
+        if (tag === 'BR' || tag === 'HR') {
+            if (currentLine.trim()) lines.push(currentLine.trim());
+            currentLine = '';
+            return;
+        }
+        const isBlock = blockTags.has(tag);
+        if (isBlock && currentLine.trim()) {
+            lines.push(currentLine.trim());
+            currentLine = '';
+        }
+        for (const child of node.childNodes) {
+            walk(child);
+            if (tag === 'TR' && child.nodeType === Node.ELEMENT_NODE) {
+                currentLine += '  ';
             }
         }
-        if (cur) out.push(cur);
-    }
-    return out;
+        if (isBlock && currentLine.trim()) {
+            lines.push(currentLine.trim());
+            currentLine = '';
+        }
+    };
+
+    walk(doc.body);
+    if (currentLine.trim()) lines.push(currentLine.trim());
+    return lines.filter(Boolean);
 }
 
-function truncateSingleLine(ctx, text, maxWidth, fontStr) {
-    ctx.font = fontStr;
-    const clean = String(text || '').replace(/\s+/g, ' ').trim();
-    if (ctx.measureText(clean).width <= maxWidth) return clean;
-    let out = '';
-    for (const ch of clean) {
-        if (ctx.measureText(out + ch + '…').width > maxWidth) break;
-        out += ch;
-    }
-    return out + '…';
+/**
+ * Rasterize a small circular avatar image (48x48 px JPEG, ~2KB) over theme background color.
+ * Cached per unique avatar URL so it is stored at most ONCE in the entire PDF file!
+ */
+async function buildCircularAvatarJpeg(dataUrl, bgHex) {
+    if (!dataUrl) return null;
+    return new Promise(resolve => {
+        const img = new Image();
+        img.onload = () => {
+            try {
+                const size = 48;
+                const c = document.createElement('canvas');
+                c.width = size;
+                c.height = size;
+                const ctx = c.getContext('2d');
+                ctx.fillStyle = bgHex;
+                ctx.fillRect(0, 0, size, size);
+                ctx.save();
+                ctx.beginPath();
+                ctx.arc(size / 2, size / 2, size / 2 - 1, 0, Math.PI * 2);
+                ctx.closePath();
+                ctx.clip();
+                ctx.drawImage(img, 0, 0, size, size);
+                ctx.restore();
+                const jpegUrl = c.toDataURL('image/jpeg', 0.85);
+                resolve({
+                    width: size,
+                    height: size,
+                    bytes: dataUrlToUint8Array(jpegUrl)
+                });
+            } catch {
+                resolve(null);
+            }
+        };
+        img.onerror = () => resolve(null);
+        img.src = dataUrl;
+    });
 }
 
-function drawRoundedRect(ctx, x, y, w, h, r, fillStyle, strokeStyle = null) {
-    ctx.beginPath();
-    ctx.moveTo(x + r, y);
-    ctx.lineTo(x + w - r, y);
-    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
-    ctx.lineTo(x + w, y + h - r);
-    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-    ctx.lineTo(x + r, y + h);
-    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
-    ctx.lineTo(x, y + r);
-    ctx.quadraticCurveTo(x, y, x + r, y);
-    ctx.closePath();
-    if (fillStyle) {
-        ctx.fillStyle = fillStyle;
-        ctx.fill();
+/**
+ * Vector PDF Drawing Helpers (converting top-down Y coordinates to bottom-up PDF coordinates).
+ */
+class VectorPageStream {
+    constructor(widthPt, heightPt) {
+        this.w = widthPt;
+        this.h = heightPt;
+        this.ops = [];
+        this.links = [];
+        this.anchors = [];
     }
-    if (strokeStyle) {
-        ctx.strokeStyle = strokeStyle;
-        ctx.lineWidth = 1;
-        ctx.stroke();
+
+    py(topY) {
+        return (this.h - topY).toFixed(2);
+    }
+
+    addAnchor(id, topY) {
+        if (id) {
+            this.anchors.push({ id, yPt: topY });
+        }
+    }
+
+    addLink(targetId, x, topY, w, h) {
+        if (targetId && w > 0 && h > 0) {
+            this.links.push({ targetId, x, y: topY, w, h });
+        }
+    }
+
+    fillRect(x, topY, w, h, colorCss) {
+        const rgb = cssColorToPdfRgb(colorCss);
+        const pdfY = (this.h - (topY + h)).toFixed(2);
+        this.ops.push(`${rgb} rg ${x.toFixed(2)} ${pdfY} ${w.toFixed(2)} ${h.toFixed(2)} re f`);
+    }
+
+    strokeRect(x, topY, w, h, colorCss, lineWidth = 0.8) {
+        const rgb = cssColorToPdfRgb(colorCss);
+        const pdfY = (this.h - (topY + h)).toFixed(2);
+        this.ops.push(`q ${lineWidth.toFixed(2)} w ${rgb} RG ${x.toFixed(2)} ${pdfY} ${w.toFixed(2)} ${h.toFixed(2)} re S Q`);
+    }
+
+    drawLine(x1, topY1, x2, topY2, colorCss, lineWidth = 0.8, dashed = false) {
+        const rgb = cssColorToPdfRgb(colorCss);
+        const dashOp = dashed ? '[2.5 2.5] 0 d ' : '';
+        this.ops.push(
+            `q ${lineWidth.toFixed(2)} w ${dashOp}${rgb} RG ` +
+            `${x1.toFixed(2)} ${this.py(topY1)} m ${x2.toFixed(2)} ${this.py(topY2)} l S Q`
+        );
+    }
+
+    /**
+     * Draw text at (x, baselineTopY) using:
+     * - fontTag: 'F1' (Serif / STSong-Light) or 'F2' (Sans / HeitiSC-Light)
+     * - fauxBold: true to render crisp synthetic bold
+     * - fauxItalic: true to apply 0.18 horizontal skew matrix
+     */
+    drawText(text, x, baselineTopY, fontSizePt, fontTag, colorCss, { bold = false, italic = false } = {}) {
+        const s = String(text || '');
+        if (!s) return;
+        const rgb = cssColorToPdfRgb(colorCss);
+        const pdfY = (this.h - baselineTopY).toFixed(2);
+        const hex = toUtf16BeHex(s);
+        const skew = italic ? '0.18' : '0';
+
+        if (bold) {
+            const strokeW = (fontSizePt * 0.028).toFixed(2);
+            this.ops.push(
+                `q ${rgb} rg ${rgb} RG ${strokeW} w 2 Tr ` +
+                `BT /${fontTag} ${fontSizePt.toFixed(2)} Tf 1 0 ${skew} 1 ${x.toFixed(2)} ${pdfY} Tm ${hex} Tj ET Q`
+            );
+        } else {
+            this.ops.push(
+                `BT ${rgb} rg /${fontTag} ${fontSizePt.toFixed(2)} Tf 1 0 ${skew} 1 ${x.toFixed(2)} ${pdfY} Tm ${hex} Tj ET`
+            );
+        }
+    }
+
+    drawImageXObject(xObjName, x, topY, w, h) {
+        const pdfY = (this.h - (topY + h)).toFixed(2);
+        this.ops.push(`q ${w.toFixed(2)} 0 0 ${h.toFixed(2)} ${x.toFixed(2)} ${pdfY} cm /${xObjName} Do Q`);
+    }
+
+    toContentString() {
+        return this.ops.join('\n');
     }
 }
 
 /**
- * Draw gradient fade turn divider identical to HTML export (.turn-divider).
+ * Draw subtle fade turn divider using vector segments.
  */
-function drawTurnDivider(ctx, y, mode, labelText, themeVars) {
+function drawVectorTurnDivider(page, topY, mode, labelText, themeVars) {
     if (mode === 'none') return;
-    const midY = y + 8;
+    const midY = topY + 7;
     const leftX = PAD_X;
-    const rightX = MOBILE_PDF_WIDTH_PX - PAD_X;
+    const rightX = PAGE_W - PAD_X;
 
     if (mode === 'line' || !labelText) {
-        const grad = ctx.createLinearGradient(leftX, midY, rightX, midY);
-        grad.addColorStop(0, 'rgba(0,0,0,0)');
-        grad.addColorStop(0.15, themeVars.border);
-        grad.addColorStop(0.85, themeVars.border);
-        grad.addColorStop(1, 'rgba(0,0,0,0)');
-        ctx.strokeStyle = grad;
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(leftX, midY);
-        ctx.lineTo(rightX, midY);
-        ctx.stroke();
+        page.drawLine(leftX + 12, midY, rightX - 12, midY, themeVars.border, 0.75, false);
         return;
     }
 
-    ctx.font = `11px ${SANS_FONT}`;
-    ctx.fillStyle = themeVars.muted;
-    ctx.textBaseline = 'middle';
-    const textW = ctx.measureText(labelText).width;
-    const centerX = MOBILE_PDF_WIDTH_PX / 2;
+    const fontSize = 10.5;
+    const textW = measureTextWidthPt(labelText, fontSize);
+    const centerX = PAGE_W / 2;
     const gap = 12;
     const lineLeftEnd = Math.max(leftX, centerX - textW / 2 - gap);
     const lineRightStart = Math.min(rightX, centerX + textW / 2 + gap);
 
-    if (lineLeftEnd > leftX) {
-        const gradL = ctx.createLinearGradient(leftX, midY, lineLeftEnd, midY);
-        gradL.addColorStop(0, 'rgba(0,0,0,0)');
-        gradL.addColorStop(0.35, themeVars.border);
-        gradL.addColorStop(1, themeVars.border);
-        ctx.strokeStyle = gradL;
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(leftX, midY);
-        ctx.lineTo(lineLeftEnd, midY);
-        ctx.stroke();
+    if (lineLeftEnd > leftX + 6) {
+        page.drawLine(leftX + 6, midY, lineLeftEnd, midY, themeVars.border, 0.75, false);
     }
-    if (rightX > lineRightStart) {
-        const gradR = ctx.createLinearGradient(rightX, midY, lineRightStart, midY);
-        gradR.addColorStop(0, 'rgba(0,0,0,0)');
-        gradR.addColorStop(0.35, themeVars.border);
-        gradR.addColorStop(1, themeVars.border);
-        ctx.strokeStyle = gradR;
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(lineRightStart, midY);
-        ctx.lineTo(rightX, midY);
-        ctx.stroke();
+    if (rightX - 6 > lineRightStart) {
+        page.drawLine(lineRightStart, midY, rightX - 6, midY, themeVars.border, 0.75, false);
     }
 
-    ctx.fillText(labelText, centerX - textW / 2, midY);
+    page.drawText(labelText, centerX - textW / 2, midY + 3.5, fontSize, 'F2', themeVars.muted);
 }
 
 /**
- * Pre-layout a single message into a self-contained drawable block with exact height.
+ * Draw document title & metadata header on page 1.
  */
-function layoutMessageBlock(mCtx, msgData, bodyFontFamily, themeVars) {
-    const isUser = msgData.isUser;
-    const boxPadX = isUser ? 16 : 0;
-    const boxPadY = isUser ? 14 : 0;
-    const innerW = CONTENT_W - boxPadX * 2;
-    const fontSize = 15.5;
-    const lineHeight = 27.5;
-    const paraGap = 11;
-
-    let curY = boxPadY;
-
-    // 1. Role header row
-    const hasAvatar = Boolean(msgData.avatarImg);
-    const roleH = hasAvatar ? 24 : 18;
-    const roleY = curY;
-    curY += roleH + 8;
-
-    // Measure tail refs for Mode C (appendix links on role row right side)
-    const refItems = [];
-    if (msgData.roleRefs && msgData.roleRefs.length > 0) {
-        mCtx.font = `11px ${SANS_FONT}`;
-        let rx = PAD_X + CONTENT_W - boxPadX;
-        for (let i = msgData.roleRefs.length - 1; i >= 0; i--) {
-            const ref = msgData.roleRefs[i];
-            const rw = mCtx.measureText(ref.label).width;
-            rx -= rw;
-            refItems.unshift({
-                ...ref,
-                x: rx,
-                y: roleY + (roleH - 14) / 2,
-                w: rw,
-                h: 16
-            });
-            rx -= 8;
-        }
-    }
-
-    // 2. Mode B inline collapsed blocks (left thin border line, no background box)
-    const inlineFoldLayouts = [];
-    if (msgData.inlineFolds && msgData.inlineFolds.length > 0) {
-        const foldFont = `12px ${SANS_FONT}`;
-        const foldTitleFont = `11px ${SANS_FONT}`;
-        const foldLineH = 19;
-        const foldAvailW = innerW - 12;
-
-        for (const fold of msgData.inlineFolds) {
-            const startY = curY + 2;
-            const titleText = decodeHtmlEntities(fold.title);
-            const bodyText = decodeHtmlEntities(fold.content);
-            const wrappedLines = wrapPlainLines(mCtx, bodyText, foldAvailW, foldFont);
-            const blockH = 16 + wrappedLines.length * foldLineH;
-            inlineFoldLayouts.push({
-                y: startY,
-                h: blockH,
-                titleText,
-                foldTitleFont,
-                foldFont,
-                foldLineH,
-                lines: wrappedLines
-            });
-            curY = startY + blockH + 10;
-        }
-    }
-
-    // 3. Body paragraphs and widget blocks
-    const bodyItemLayouts = [];
-    for (let i = 0; i < msgData.bodyBlocks.length; i++) {
-        const blk = msgData.bodyBlocks[i];
-        if (blk.type === 'widget') {
-            const wPadX = 12;
-            const wPadY = 10;
-            const wAvailW = innerW - wPadX * 2;
-            const wFont = `12px ${SANS_FONT}`;
-            const wLineH = 19;
-            const wrappedWidgetLines = [];
-            for (const rawLine of blk.lines) {
-                const sub = wrapPlainLines(mCtx, rawLine, wAvailW, wFont);
-                wrappedWidgetLines.push(...sub);
-            }
-            if (wrappedWidgetLines.length === 0) continue;
-            const boxH = wPadY * 2 + wrappedWidgetLines.length * wLineH;
-            bodyItemLayouts.push({
-                type: 'widget',
-                y: curY + 2,
-                h: boxH,
-                padX: wPadX,
-                padY: wPadY,
-                font: wFont,
-                lineH: wLineH,
-                lines: wrappedWidgetLines
-            });
-            curY += boxH + 12;
-        } else if (blk.type === 'paragraph') {
-            const lines = wrapRichParagraphLines(mCtx, blk.text, innerW, bodyFontFamily, fontSize, themeVars);
-            if (lines.length === 0) continue;
-            const pH = lines.length * lineHeight;
-            bodyItemLayouts.push({
-                type: 'paragraph',
-                y: curY,
-                h: pH,
-                lineH: lineHeight,
-                lines
-            });
-            curY += pH + paraGap;
-        }
-    }
-
-    if (bodyItemLayouts.length > 0 && bodyItemLayouts[bodyItemLayouts.length - 1].type === 'paragraph') {
-        curY -= paraGap;
-    }
-
-    const totalHeight = Math.ceil(curY + boxPadY);
-
-    return {
-        height: totalHeight,
-        draw(ctx, topY, pageLinksOut) {
-            const leftX = PAD_X + boxPadX;
-            if (isUser) {
-                drawRoundedRect(ctx, PAD_X, topY, CONTENT_W, totalHeight, 5, themeVars.userBg);
-            }
-
-            // Draw Role Header
-            let nameX = leftX;
-            const roleMidY = topY + roleY + roleH / 2;
-            if (hasAvatar && msgData.avatarImg) {
-                const r = 12;
-                const cx = leftX + r;
-                const cy = roleMidY;
-                ctx.save();
-                ctx.beginPath();
-                ctx.arc(cx, cy, r, 0, Math.PI * 2);
-                ctx.closePath();
-                ctx.clip();
-                try {
-                    ctx.drawImage(msgData.avatarImg, leftX, cy - r, r * 2, r * 2);
-                } catch {}
-                ctx.restore();
-                ctx.strokeStyle = themeVars.border;
-                ctx.lineWidth = 1;
-                ctx.beginPath();
-                ctx.arc(cx, cy, r, 0, Math.PI * 2);
-                ctx.stroke();
-                nameX += 32;
-            }
-
-            ctx.font = `600 12px ${SANS_FONT}`;
-            ctx.fillStyle = themeVars.muted;
-            ctx.textBaseline = 'middle';
-            ctx.fillText(msgData.sender, nameX, roleMidY);
-
-            // Draw Mode C tail reference links
-            for (const ref of refItems) {
-                const absY = topY + ref.y;
-                ctx.font = `11px ${SANS_FONT}`;
-                ctx.fillStyle = themeVars.muted;
-                ctx.textBaseline = 'top';
-                ctx.fillText(ref.label, ref.x, absY + 2);
-
-                ctx.save();
-                ctx.strokeStyle = themeVars.border;
-                ctx.lineWidth = 1;
-                ctx.setLineDash([2, 2]);
-                ctx.beginPath();
-                ctx.moveTo(ref.x, absY + 15);
-                ctx.lineTo(ref.x + ref.w, absY + 15);
-                ctx.stroke();
-                ctx.restore();
-
-                pageLinksOut.push({
-                    targetId: ref.targetId,
-                    x: ref.x - 3,
-                    y: absY - 2,
-                    w: ref.w + 6,
-                    h: ref.h + 4
-                });
-            }
-
-            // Draw Mode B inline folds
-            for (const fold of inlineFoldLayouts) {
-                const fy = topY + fold.y;
-                ctx.strokeStyle = themeVars.border;
-                ctx.lineWidth = 1.5;
-                ctx.beginPath();
-                ctx.moveTo(leftX + 1, fy + 2);
-                ctx.lineTo(leftX + 1, fy + fold.h - 2);
-                ctx.stroke();
-
-                ctx.font = fold.foldTitleFont;
-                ctx.fillStyle = themeVars.muted;
-                ctx.textBaseline = 'top';
-                ctx.fillText(fold.titleText, leftX + 11, fy);
-
-                ctx.font = fold.foldFont;
-                fold.lines.forEach((ln, idx) => {
-                    ctx.fillText(ln, leftX + 11, fy + 16 + idx * fold.foldLineH);
-                });
-            }
-
-            // Draw Body Items
-            for (const item of bodyItemLayouts) {
-                const iy = topY + item.y;
-                if (item.type === 'paragraph') {
-                    ctx.textBaseline = 'alphabetic';
-                    item.lines.forEach((segList, lineIdx) => {
-                        const baselineY = iy + lineIdx * item.lineH + 19;
-                        for (const seg of segList) {
-                            ctx.font = seg.font;
-                            ctx.fillStyle = seg.color;
-                            ctx.fillText(seg.text, leftX + seg.x, baselineY);
-                        }
-                    });
-                } else if (item.type === 'widget') {
-                    drawRoundedRect(ctx, leftX, iy, innerW, item.h, 5, null, themeVars.border);
-                    ctx.font = item.font;
-                    ctx.fillStyle = themeVars.muted;
-                    ctx.textBaseline = 'top';
-                    item.lines.forEach((ln, idx) => {
-                        ctx.fillText(ln, leftX + item.padX, iy + item.padY + idx * item.lineH);
-                    });
-                }
-            }
-        }
-    };
+function drawVectorDocHeader(page, topY, titleText, metaText, bodyFontTag, themeVars) {
+    const cleanTitle = truncateSingleLinePt(titleText, CONTENT_W, 21);
+    page.drawText(cleanTitle, PAD_X, topY + 20, 21, bodyFontTag, themeVars.text);
+    page.drawText(metaText, PAD_X, topY + 42, 11, 'F2', themeVars.muted);
+    page.drawLine(PAD_X, topY + 54, PAGE_W - PAD_X, topY + 54, themeVars.accent || themeVars.text, 0.9, false);
+    return 72;
 }
 
 /**
- * Pre-layout an Appendix note block for Mode C.
+ * Draw page footer ("↑ 目录" on left if showBackToToc, page number on right).
  */
-function layoutAppendixNoteBlock(mCtx, note, themeVars) {
-    const bodyFont = `12.5px ${SANS_FONT}`;
-    const lineH = 20;
-    const availW = CONTENT_W - 12;
-    const bodyText = decodeHtmlEntities(note.content);
-    const titleText = `[${note.seq}] ${note.layerLabel} · ${decodeHtmlEntities(note.title)}`;
-    const lines = wrapPlainLines(mCtx, bodyText, availW, bodyFont);
-    const headH = 20;
-    const bodyH = lines.length * lineH;
-    const totalH = headH + bodyH;
-
-    return {
-        height: totalH,
-        noteId: note.noteId,
-        draw(ctx, topY, pageLinksOut) {
-            ctx.font = `600 12.5px ${SANS_FONT}`;
-            ctx.fillStyle = themeVars.text;
-            ctx.textBaseline = 'top';
-            const maxTitleW = CONTENT_W - 76;
-            const displayTitle = truncateSingleLine(ctx, titleText, maxTitleW, `600 12.5px ${SANS_FONT}`);
-            ctx.fillText(displayTitle, PAD_X, topY);
-
-            const backText = '↩ 返回正文';
-            ctx.font = `11px ${SANS_FONT}`;
-            ctx.fillStyle = themeVars.muted;
-            const bw = ctx.measureText(backText).width;
-            const bx = MOBILE_PDF_WIDTH_PX - PAD_X - bw;
-            ctx.fillText(backText, bx, topY + 1);
-            pageLinksOut.push({
-                targetId: note.backAnchorId,
-                x: bx - 4,
-                y: topY - 3,
-                w: bw + 8,
-                h: 20
-            });
-
-            const bodyTop = topY + headH;
-            ctx.strokeStyle = themeVars.border;
-            ctx.lineWidth = 1.5;
-            ctx.beginPath();
-            ctx.moveTo(PAD_X + 1, bodyTop + 2);
-            ctx.lineTo(PAD_X + 1, bodyTop + bodyH - 2);
-            ctx.stroke();
-
-            ctx.font = bodyFont;
-            ctx.fillStyle = themeVars.muted;
-            lines.forEach((ln, idx) => {
-                ctx.fillText(ln, PAD_X + 11, bodyTop + idx * lineH);
-            });
-        }
-    };
-}
-
-/**
- * Draw the document header (Character title + metadata + bottom border line) and return its height.
- */
-function drawDocHeader(ctx, topY, titleText, metaText, bodyFontFamily, themeVars) {
-    ctx.font = `23px ${bodyFontFamily}`;
-    ctx.fillStyle = themeVars.text;
-    ctx.textBaseline = 'top';
-    const cleanTitle = truncateSingleLine(ctx, titleText, CONTENT_W, `23px ${bodyFontFamily}`);
-    ctx.fillText(cleanTitle, PAD_X, topY);
-
-    ctx.font = `12px ${SANS_FONT}`;
-    ctx.fillStyle = themeVars.muted;
-    ctx.fillText(metaText, PAD_X, topY + 32);
-
-    const lineY = topY + 58;
-    ctx.strokeStyle = themeVars.accent || themeVars.text;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(PAD_X, lineY);
-    ctx.lineTo(MOBILE_PDF_WIDTH_PX - PAD_X, lineY);
-    ctx.stroke();
-
-    return 78; // Total height including bottom margin
-}
-
-/**
- * Draw page footer (left "↑ 目录" link if showBackToToc, right page number).
- */
-function drawPageFooter(ctx, pageHeightPx, pageNum, showBackToToc, themeVars, pageLinksOut) {
-    const footerY = pageHeightPx - PAD_BOTTOM - 12;
-    ctx.font = `11px ${SANS_FONT}`;
-    ctx.fillStyle = themeVars.muted;
-    ctx.textBaseline = 'top';
-
+function drawVectorPageFooter(page, pageNum, showBackToToc, themeVars) {
+    const baselineY = page.h - PAD_BOTTOM + 4;
     if (showBackToToc) {
         const backLabel = '↑ 目录';
-        const bw = ctx.measureText(backLabel).width;
-        ctx.fillText(backLabel, PAD_X, footerY);
-        pageLinksOut.push({
-            targetId: 'pdf-toc',
-            x: PAD_X - 4,
-            y: footerY - 4,
-            w: bw + 10,
-            h: 20
+        const bw = measureTextWidthPt(backLabel, 10.5);
+        page.drawText(backLabel, PAD_X, baselineY, 10.5, 'F2', themeVars.muted);
+        page.addLink('pdf-toc', PAD_X - 4, baselineY - 12, bw + 10, 18);
+    }
+    const numStr = String(pageNum);
+    const nw = measureTextWidthPt(numStr, 10.5);
+    page.drawText(numStr, PAGE_W - PAD_X - nw, baselineY, 10.5, 'F2', themeVars.muted);
+}
+
+/**
+ * Assemble the final pure vector PDF 1.4 binary with:
+ * - F1: STSong-Light (Type0 CIDFont with UniGB-UTF16-H CMap — built into iOS/macOS/Windows/Android PDF viewers, 0 KB font bloat)
+ * - F2: HeitiSC-Light / STHeiti (Type0 CIDFont with UniGB-UTF16-H CMap)
+ * - Shared tiny avatar XObjects (each unique avatar stored once)
+ * - Clickable internal /Subtype /Link annotations
+ */
+function buildVectorPdfBinary(vectorPages, sharedAvatars) {
+    // Fixed font objects:
+    // 1: Catalog
+    // 2: Pages
+    // 3: Font F1 (Type0 Serif: STSong-Light)
+    // 4: CIDFont F1 descendant
+    // 5: FontDescriptor F1
+    // 6: Font F2 (Type0 Sans: STHeitiSC-Light)
+    // 7: CIDFont F2 descendant
+    // 8: FontDescriptor F2
+    let nextId = 9;
+
+    // Shared avatar image XObjects
+    const avatarObjMap = new Map();
+    for (const [key, av] of sharedAvatars.entries()) {
+        if (av && av.bytes && av.bytes.byteLength > 0) {
+            avatarObjMap.set(key, {
+                objId: nextId++,
+                ...av
+            });
+        }
+    }
+
+    // First pass: collect all anchors across all pages
+    const anchorTargetMap = new Map();
+    vectorPages.forEach((vp, pIdx) => {
+        for (const a of vp.anchors) {
+            if (!anchorTargetMap.has(a.id)) {
+                anchorTargetMap.set(a.id, { pageIndex: pIdx, yPt: a.yPt });
+            }
+        }
+    });
+
+    const pageRecords = vectorPages.map(vp => {
+        const pageObjId = nextId++;
+        const contentObjId = nextId++;
+        const validLinks = vp.links.filter(l => anchorTargetMap.has(l.targetId));
+        const annotIds = validLinks.map(() => nextId++);
+        return {
+            vp,
+            pageObjId,
+            contentObjId,
+            validLinks,
+            annotIds
+        };
+    });
+
+    const totalObjects = nextId - 1;
+    const offsets = new Array(totalObjects + 1).fill(0);
+    const chunks = [];
+    let byteCursor = 0;
+
+    const pushBytes = (u8) => {
+        chunks.push(u8);
+        byteCursor += u8.byteLength;
+    };
+    const pushStr = (s) => {
+        pushBytes(asciiBytes(s));
+    };
+    const beginObj = (id) => {
+        offsets[id] = byteCursor;
+        pushStr(`${id} 0 obj\n`);
+    };
+    const endObj = () => {
+        pushStr('\nendobj\n');
+    };
+
+    // PDF 1.4 Header
+    pushBytes(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x0a, 0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a]));
+
+    // 1: Catalog
+    beginObj(1);
+    pushStr('<< /Type /Catalog /Pages 2 0 R >>');
+    endObj();
+
+    // 2: Pages
+    const kidsRefs = pageRecords.map(r => `${r.pageObjId} 0 R`).join(' ');
+    beginObj(2);
+    pushStr(`<< /Type /Pages /Count ${pageRecords.length} /Kids [ ${kidsRefs} ] >>`);
+    endObj();
+
+    // 3..5: F1 Serif Chinese CIDFont (STSong-Light + UniGB-UTF16-H)
+    beginObj(3);
+    pushStr('<< /Type /Font /Subtype /Type0 /BaseFont /STSong-Light /Encoding /UniGB-UTF16-H /DescendantFonts [ 4 0 R ] >>');
+    endObj();
+
+    beginObj(4);
+    pushStr(
+        '<< /Type /Font /Subtype /CIDFontType0 /BaseFont /STSong-Light ' +
+        '/CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 4 >> ' +
+        '/FontDescriptor 5 0 R /DW 1000 >>'
+    );
+    endObj();
+
+    beginObj(5);
+    pushStr(
+        '<< /Type /FontDescriptor /FontName /STSong-Light /Flags 6 ' +
+        '/FontBBox [ -250 -143 1000 859 ] /ItalicAngle 0 /Ascent 859 /Descent -143 /CapHeight 700 /StemV 80 >>'
+    );
+    endObj();
+
+    // 6..8: F2 Sans Chinese CIDFont (HeitiSC-Light / AdobeSongStd fallback via UniGB-UTF16-H)
+    beginObj(6);
+    pushStr('<< /Type /Font /Subtype /Type0 /BaseFont /HeitiSC-Light /Encoding /UniGB-UTF16-H /DescendantFonts [ 7 0 R ] >>');
+    endObj();
+
+    beginObj(7);
+    pushStr(
+        '<< /Type /Font /Subtype /CIDFontType0 /BaseFont /HeitiSC-Light ' +
+        '/CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 4 >> ' +
+        '/FontDescriptor 8 0 R /DW 1000 >>'
+    );
+    endObj();
+
+    beginObj(8);
+    pushStr(
+        '<< /Type /FontDescriptor /FontName /HeitiSC-Light /Flags 4 ' +
+        '/FontBBox [ -250 -143 1000 859 ] /ItalicAngle 0 /Ascent 859 /Descent -143 /CapHeight 700 /StemV 80 >>'
+    );
+    endObj();
+
+    // Shared Avatar XObjects
+    const xObjectDictEntries = [];
+    for (const [key, av] of avatarObjMap.entries()) {
+        xObjectDictEntries.push(`/${key} ${av.objId} 0 R`);
+        beginObj(av.objId);
+        pushStr(
+            `<< /Type /XObject /Subtype /Image /Width ${av.width} /Height ${av.height} ` +
+            `/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${av.bytes.byteLength} >>\nstream\n`
+        );
+        pushBytes(av.bytes);
+        pushStr('\nendstream');
+        endObj();
+    }
+    const xObjectResStr = xObjectDictEntries.length > 0
+        ? ` /XObject << ${xObjectDictEntries.join(' ')} >>`
+        : '';
+
+    // Pages + Content Streams + Link Annotations
+    for (const rec of pageRecords) {
+        const { vp, pageObjId, contentObjId, validLinks, annotIds } = rec;
+        const wPt = vp.w.toFixed(2);
+        const hPt = vp.h.toFixed(2);
+        const annotsPart = annotIds.length > 0
+            ? ` /Annots [ ${annotIds.map(id => `${id} 0 R`).join(' ')} ]`
+            : '';
+
+        beginObj(pageObjId);
+        pushStr(
+            `<< /Type /Page /Parent 2 0 R /MediaBox [ 0 0 ${wPt} ${hPt} ] ` +
+            `/Resources << /Font << /F1 3 0 R /F2 6 0 R >>${xObjectResStr} >> ` +
+            `/Contents ${contentObjId} 0 R${annotsPart} >>`
+        );
+        endObj();
+
+        const contentBytes = asciiBytes(vp.toContentString());
+        beginObj(contentObjId);
+        pushStr(`<< /Length ${contentBytes.byteLength} >>\nstream\n`);
+        pushBytes(contentBytes);
+        pushStr('\nendstream');
+        endObj();
+
+        for (let k = 0; k < validLinks.length; k++) {
+            const link = validLinks[k];
+            const annotId = annotIds[k];
+            const target = anchorTargetMap.get(link.targetId);
+            const targetPageRec = pageRecords[target.pageIndex];
+            const destTopPt = Math.max(0, targetPageRec.vp.h - Math.max(0, target.yPt - 10)).toFixed(2);
+
+            const x1 = Math.max(0, link.x).toFixed(2);
+            const y2 = Math.max(0, vp.h - link.y).toFixed(2);
+            const x2 = Math.max(0, link.x + link.w).toFixed(2);
+            const y1 = Math.max(0, vp.h - (link.y + link.h)).toFixed(2);
+
+            beginObj(annotId);
+            pushStr(
+                `<< /Type /Annot /Subtype /Link /Rect [ ${x1} ${y1} ${x2} ${y2} ] ` +
+                `/Border [ 0 0 0 ] /Dest [ ${targetPageRec.pageObjId} 0 R /XYZ 0 ${destTopPt} null ] >>`
+            );
+            endObj();
+        }
+    }
+
+    // Xref table
+    const xrefOffset = byteCursor;
+    pushStr(`xref\n0 ${totalObjects + 1}\n`);
+    pushStr('0000000000 65535 f \n');
+    for (let id = 1; id <= totalObjects; id++) {
+        const offStr = String(offsets[id]).padStart(10, '0');
+        pushStr(`${offStr} 00000 n \n`);
+    }
+    pushStr(`trailer\n<< /Size ${totalObjects + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`);
+
+    return chunks;
+}
+
+/**
+ * Flatten a turn into fine-grained line-level FlowAtoms so long messages paginate smoothly line-by-line
+ * across 9:16 mobile pages (with User message background drawn seamlessly on each page segment).
+ */
+function buildTurnFlowAtoms(turn, dividerMode, bodyFontTag, themeVars) {
+    const atoms = [];
+
+    if (dividerMode !== 'none') {
+        atoms.push({
+            kind: 'turn-divider',
+            height: 28,
+            keepWithNext: true,
+            layerNum: turn.layerNum,
+            dividerMode,
+            dividerText: turn.dividerText
         });
     }
 
-    const numStr = String(pageNum);
-    const nw = ctx.measureText(numStr).width;
-    ctx.fillText(numStr, MOBILE_PDF_WIDTH_PX - PAD_X - nw, footerY);
+    turn.messages.forEach((msg, mIdx) => {
+        const isUser = msg.isUser;
+        const padX = isUser ? 14 : 0;
+        const innerW = CONTENT_W - padX * 2;
+        const msgAnchorLayer = (dividerMode === 'none' && mIdx === 0) ? turn.layerNum : null;
+
+        if (isUser) {
+            atoms.push({
+                kind: 'spacer',
+                height: 10,
+                isUserBg: true,
+                keepWithNext: true,
+                layerNum: msgAnchorLayer
+            });
+        }
+
+        // 1. Role header atom
+        const roleH = msg.avatarKey ? 26 : 20;
+        atoms.push({
+            kind: 'role-header',
+            height: roleH,
+            isUserBg: isUser,
+            padX,
+            keepWithNext: true,
+            layerNum: isUser ? null : msgAnchorLayer,
+            sender: msg.sender,
+            avatarKey: msg.avatarKey,
+            roleRefs: msg.roleRefs
+        });
+
+        // 2. Mode B inline collapsed blocks (line-by-line so long thinking blocks also paginate cleanly!)
+        if (msg.inlineFolds && msg.inlineFolds.length > 0) {
+            const foldAvailW = innerW - 12;
+            for (const fold of msg.inlineFolds) {
+                const titleText = truncateSingleLinePt(decodeHtmlEntities(fold.title), foldAvailW, 10.5);
+                atoms.push({
+                    kind: 'fold-line',
+                    height: 16,
+                    isUserBg: isUser,
+                    padX,
+                    isTitle: true,
+                    keepWithNext: true,
+                    text: titleText
+                });
+                const lines = wrapPlainLinesPt(decodeHtmlEntities(fold.content), foldAvailW, 11.5);
+                lines.forEach((ln, lIdx) => {
+                    atoms.push({
+                        kind: 'fold-line',
+                        height: 17.5,
+                        isUserBg: isUser,
+                        padX,
+                        isTitle: false,
+                        text: ln
+                    });
+                });
+                atoms.push({
+                    kind: 'spacer',
+                    height: 6,
+                    isUserBg: isUser
+                });
+            }
+        }
+
+        // 3. Body paragraphs & widgets (line-by-line)
+        msg.bodyBlocks.forEach((blk, bIdx) => {
+            if (blk.type === 'paragraph') {
+                const lines = wrapRichParagraphLinesPt(blk.text, innerW, 15, themeVars);
+                lines.forEach(segments => {
+                    atoms.push({
+                        kind: 'body-line',
+                        height: 26,
+                        isUserBg: isUser,
+                        padX,
+                        fontTag: bodyFontTag,
+                        segments
+                    });
+                });
+                if (bIdx < msg.bodyBlocks.length - 1) {
+                    atoms.push({
+                        kind: 'spacer',
+                        height: 10,
+                        isUserBg: isUser
+                    });
+                }
+            } else if (blk.type === 'widget') {
+                const wAvailW = innerW - 20;
+                const wLines = [];
+                for (const raw of blk.lines) {
+                    wLines.push(...wrapPlainLinesPt(raw, wAvailW, 11.5));
+                }
+                if (wLines.length > 0) {
+                    atoms.push({
+                        kind: 'spacer',
+                        height: 4,
+                        isUserBg: isUser
+                    });
+                    wLines.forEach((ln, lIdx) => {
+                        atoms.push({
+                            kind: 'widget-line',
+                            height: 18,
+                            isUserBg: isUser,
+                            padX,
+                            isFirst: lIdx === 0,
+                            isLast: lIdx === wLines.length - 1,
+                            text: ln
+                        });
+                    });
+                    atoms.push({
+                        kind: 'spacer',
+                        height: 6,
+                        isUserBg: isUser
+                    });
+                }
+            }
+        });
+
+        if (isUser) {
+            atoms.push({
+                kind: 'spacer',
+                height: 10,
+                isUserBg: true
+            });
+        }
+
+        // Gap after message
+        if (mIdx < turn.messages.length - 1) {
+            atoms.push({
+                kind: 'spacer',
+                height: 16,
+                isUserBg: false
+            });
+        }
+    });
+
+    return atoms;
 }
 
 /**
- * Render an offscreen Canvas 2D page at 2x Retina scale and encode to JPEG Uint8Array.
+ * Render a list of FlowAtoms onto a VectorPageStream starting at startY.
+ * Contiguous atoms with `isUserBg: true` are automatically grouped into a single smooth background box,
+ * and contiguous `widget-line` atoms are framed in a clean widget border box.
  */
-function createPageCanvasAndRender(widthPx, heightPx, bgHex, drawFn) {
-    const canvas = document.createElement('canvas');
-    canvas.width = widthPx * RENDER_SCALE;
-    canvas.height = heightPx * RENDER_SCALE;
-    const ctx = canvas.getContext('2d');
-    ctx.scale(RENDER_SCALE, RENDER_SCALE);
+function renderAtomsOnVectorPage(page, atoms, startY, themeVars) {
+    // Pass 1: compute Y positions for each atom
+    const positioned = [];
+    let curY = startY;
+    for (const atom of atoms) {
+        positioned.push({ atom, topY: curY, bottomY: curY + atom.height });
+        curY += atom.height;
+    }
 
-    ctx.fillStyle = bgHex;
-    ctx.fillRect(0, 0, widthPx, heightPx);
-
-    const links = [];
-    drawFn(ctx, links);
-
-    const jpegDataUrl = canvas.toDataURL('image/jpeg', JPEG_QUALITY);
-    const jpegBytes = dataUrlToUint8Array(jpegDataUrl);
-
-    return {
-        widthPx,
-        heightPx,
-        canvasWidth: canvas.width,
-        canvasHeight: canvas.height,
-        jpegBytes,
-        links
+    // Pass 2: draw contiguous User message background rectangles
+    let uStart = null;
+    let uEnd = null;
+    const flushUserBg = () => {
+        if (uStart !== null && uEnd !== null && uEnd > uStart) {
+            page.fillRect(PAD_X, uStart, CONTENT_W, uEnd - uStart, themeVars.userBg);
+        }
+        uStart = null;
+        uEnd = null;
     };
+    for (const p of positioned) {
+        if (p.atom.isUserBg) {
+            if (uStart === null) uStart = p.topY;
+            uEnd = p.bottomY;
+        } else {
+            flushUserBg();
+        }
+    }
+    flushUserBg();
+
+    // Pass 3: draw contiguous Widget border rectangles
+    let wStart = null;
+    let wEnd = null;
+    let wPadX = 0;
+    const flushWidgetBox = () => {
+        if (wStart !== null && wEnd !== null && wEnd > wStart) {
+            const wx = PAD_X + wPadX;
+            const ww = CONTENT_W - wPadX * 2;
+            page.strokeRect(wx, wStart - 3, ww, (wEnd - wStart) + 6, themeVars.border, 0.75);
+        }
+        wStart = null;
+        wEnd = null;
+    };
+    for (const p of positioned) {
+        if (p.atom.kind === 'widget-line') {
+            if (wStart === null) {
+                wStart = p.topY;
+                wPadX = p.atom.padX || 0;
+            }
+            wEnd = p.bottomY;
+        } else {
+            flushWidgetBox();
+        }
+    }
+    flushWidgetBox();
+
+    // Pass 4: draw individual atom foreground content & anchors
+    for (const { atom, topY } of positioned) {
+        if (atom.layerNum !== null && atom.layerNum !== undefined) {
+            page.addAnchor(`pdf-layer-${atom.layerNum}`, topY);
+        }
+        if (atom.anchorId) {
+            page.addAnchor(atom.anchorId, topY);
+        }
+
+        const leftX = PAD_X + (atom.padX || 0);
+        const innerW = CONTENT_W - (atom.padX || 0) * 2;
+
+        if (atom.kind === 'turn-divider') {
+            drawVectorTurnDivider(page, topY + 4, atom.dividerMode, atom.dividerText, themeVars);
+        } else if (atom.kind === 'role-header') {
+            let nameX = leftX;
+            if (atom.avatarKey) {
+                page.drawImageXObject(atom.avatarKey, leftX, topY, 20, 20);
+                nameX += 26;
+            }
+            const baselineY = topY + (atom.avatarKey ? 14 : 13);
+            page.drawText(atom.sender, nameX, baselineY, 11.5, 'F2', themeVars.muted, { bold: true });
+
+            if (atom.roleRefs && atom.roleRefs.length > 0) {
+                let rx = leftX + innerW;
+                for (let i = atom.roleRefs.length - 1; i >= 0; i--) {
+                    const ref = atom.roleRefs[i];
+                    const rw = measureTextWidthPt(ref.label, 10);
+                    rx -= rw;
+                    page.drawText(ref.label, rx, baselineY, 10, 'F2', themeVars.muted);
+                    page.drawLine(rx, baselineY + 2.5, rx + rw, baselineY + 2.5, themeVars.border, 0.6, true);
+                    page.addLink(ref.targetId, rx - 3, baselineY - 11, rw + 6, 16);
+                    rx -= 8;
+                }
+            }
+        } else if (atom.kind === 'fold-line') {
+            page.drawLine(leftX + 1, topY, leftX + 1, topY + atom.height, themeVars.border, 1.2, false);
+            if (atom.isTitle) {
+                page.drawText(atom.text, leftX + 10, topY + 11.5, 10, 'F2', themeVars.muted);
+            } else {
+                page.drawText(atom.text, leftX + 10, topY + 13, 11.5, 'F2', themeVars.muted);
+            }
+        } else if (atom.kind === 'body-line') {
+            const baselineY = topY + 18.5;
+            for (const seg of atom.segments) {
+                page.drawText(
+                    seg.text,
+                    leftX + seg.x,
+                    baselineY,
+                    15,
+                    atom.fontTag,
+                    seg.color,
+                    { bold: seg.bold, italic: seg.italic }
+                );
+            }
+        } else if (atom.kind === 'widget-line') {
+            page.drawText(atom.text, leftX + 10, topY + 13, 11.5, 'F2', themeVars.muted);
+        } else if (atom.kind === 'appendix-head') {
+            const maxTitleW = CONTENT_W - 72;
+            const cleanTitle = truncateSingleLinePt(atom.titleText, maxTitleW, 11.5);
+            page.drawText(cleanTitle, PAD_X, topY + 14, 11.5, 'F2', themeVars.text, { bold: true });
+
+            const backLabel = '↩ 返回正文';
+            const bw = measureTextWidthPt(backLabel, 10);
+            const bx = PAGE_W - PAD_X - bw;
+            page.drawText(backLabel, bx, topY + 14, 10, 'F2', themeVars.muted);
+            page.addLink(atom.backAnchorId, bx - 4, topY + 2, bw + 8, 16);
+        }
+    }
 }
 
 export async function exportAsPdf() {
@@ -916,16 +1063,16 @@ export async function exportAsPdf() {
     const themeObj = resolvedThemes.find(t => t.id === defaultTheme) || resolvedThemes.find(t => t.id === 'sepia') || resolvedThemes[1];
     const themeVars = themeObj.vars;
 
-    const dateStr = new Date().toISOString().slice(0, 10);
-    const { bodyFontFamily } = await buildPdfFontConfigAsync();
-    const avatarDataUrlCache = new Map();
-    const avatarImgCache = new Map();
+    // Choose Serif (F1: STSong-Light) vs Sans (F2: HeitiSC-Light) based on user's PDF font preference
+    const rawCustomFamily = String(settings.pdfCustomFontFamily || '').toLowerCase();
+    const wantsSans = settings.pdfFontMode === 'custom' && /sans|hei|pingfang|yahei|黑体|微软雅黑|苹方/i.test(rawCustomFamily);
+    const bodyFontTag = wantsSans ? 'F2' : 'F1';
 
-    // Pure in-memory measurement canvas (never attached to DOM!)
-    const measureCanvas = document.createElement('canvas');
-    measureCanvas.width = MOBILE_PDF_WIDTH_PX;
-    measureCanvas.height = 100;
-    const mCtx = measureCanvas.getContext('2d');
+    const dateStr = new Date().toISOString().slice(0, 10);
+    const avatarDataUrlCache = new Map();
+    const avatarUrlToKey = new Map();
+    const sharedAvatars = new Map();
+    let avatarKeySeq = 0;
 
     let exportedMsgCount = 0;
     let appendixSeq = 0;
@@ -934,7 +1081,7 @@ export async function exportAsPdf() {
 
     for (const layer of selectedLayers) {
         const turnLabel = layer.isOpening ? '开场白' : `第 ${layer.layerNum} 层`;
-        const msgLayouts = [];
+        const turnMessages = [];
         const previewSnippets = [];
 
         for (const m of layer.messages) {
@@ -942,7 +1089,6 @@ export async function exportAsPdf() {
             const sender = String(m.name || (isUser ? name1 : name2));
             const { cleanText, collapsedBlocks, widgets } = parseMessage(m.mes, false, scanState);
 
-            // Split cleanText into paragraph or widget blocks
             const rawBlocks = cleanText.split(/\n{2,}/);
             const bodyBlocks = [];
             for (const rb of rawBlocks) {
@@ -974,16 +1120,22 @@ export async function exportAsPdf() {
                 previewSnippets.push(plainSnippet);
             }
 
-            let avatarImg = null;
+            let avatarKey = null;
             if (showAvatar) {
                 const avatarUrl = resolveAvatarUrlForMessage(m, ctx);
                 if (avatarUrl) {
-                    if (avatarImgCache.has(avatarUrl)) {
-                        avatarImg = avatarImgCache.get(avatarUrl);
+                    const cacheKey = `${avatarUrl}__${isUser ? 'u' : 'c'}`;
+                    if (avatarUrlToKey.has(cacheKey)) {
+                        avatarKey = avatarUrlToKey.get(cacheKey);
                     } else {
                         const dataUrl = await fetchAvatarDataUrl(avatarUrl, avatarDataUrlCache);
-                        avatarImg = await loadImageFromDataUrl(dataUrl);
-                        avatarImgCache.set(avatarUrl, avatarImg);
+                        const avObj = await buildCircularAvatarJpeg(dataUrl, isUser ? themeVars.userBg : themeVars.bg);
+                        if (avObj) {
+                            avatarKeySeq += 1;
+                            avatarKey = `Av${avatarKeySeq}`;
+                            sharedAvatars.set(avatarKey, avObj);
+                        }
+                        avatarUrlToKey.set(cacheKey, avatarKey);
                     }
                 }
             }
@@ -1017,19 +1169,17 @@ export async function exportAsPdf() {
                 }
             }
 
-            const msgLayout = layoutMessageBlock(mCtx, {
+            turnMessages.push({
                 isUser,
                 sender,
-                avatarImg,
+                avatarKey,
                 inlineFolds,
                 roleRefs,
                 bodyBlocks
-            }, bodyFontFamily, themeVars);
-
-            msgLayouts.push(msgLayout);
+            });
         }
 
-        if (msgLayouts.length > 0) {
+        if (turnMessages.length > 0) {
             let dividerText = '';
             if (dividerMode === 'layer') {
                 dividerText = turnLabel;
@@ -1038,7 +1188,7 @@ export async function exportAsPdf() {
             }
             const joinedPreview = previewSnippets.join(' ').trim();
             const turnPreview = joinedPreview
-                ? truncateSingleLine(mCtx, joinedPreview, CONTENT_W - 10, `12px ${bodyFontFamily}`)
+                ? truncateSingleLinePt(joinedPreview, CONTENT_W - 8, 11.5)
                 : '…';
 
             preparedTurns.push({
@@ -1047,7 +1197,7 @@ export async function exportAsPdf() {
                 label: turnLabel,
                 dividerText,
                 preview: turnPreview,
-                msgLayouts
+                messages: turnMessages
             });
         }
     }
@@ -1087,61 +1237,77 @@ export async function exportAsPdf() {
             tocBuckets.push({ targetId: 'pdf-appendix-top', label: '折叠尾注' });
         }
 
-        const appendixLayouts = appendixNotes.map(n => layoutAppendixNoteBlock(mCtx, n, themeVars));
-        const anchorTargetMap = new Map();
-        const pageDataList = [];
+        // Build Appendix flow atoms
+        const appendixAtoms = [];
+        if (appendixNotes.length > 0) {
+            appendixAtoms.push({
+                kind: 'turn-divider',
+                height: 28,
+                keepWithNext: true,
+                anchorId: 'pdf-appendix-top',
+                dividerMode: 'layer',
+                dividerText: '折叠内容尾注'
+            });
+            appendixNotes.forEach((n, nIdx) => {
+                const titleText = `[${n.seq}] ${n.layerLabel} · ${decodeHtmlEntities(n.title)}`;
+                appendixAtoms.push({
+                    kind: 'appendix-head',
+                    height: 20,
+                    keepWithNext: true,
+                    anchorId: n.noteId,
+                    titleText,
+                    backAnchorId: n.backAnchorId
+                });
+                const lines = wrapPlainLinesPt(decodeHtmlEntities(n.content), CONTENT_W - 12, 11.5);
+                lines.forEach(ln => {
+                    appendixAtoms.push({
+                        kind: 'fold-line',
+                        height: 17.5,
+                        isUserBg: false,
+                        padX: 0,
+                        isTitle: false,
+                        text: ln
+                    });
+                });
+                if (nIdx < appendixNotes.length - 1) {
+                    appendixAtoms.push({
+                        kind: 'spacer',
+                        height: 12,
+                        isUserBg: false
+                    });
+                }
+            });
+        }
 
-        // Helper to draw TOC page content
-        const drawTocChunk = (ctx, links, isFirstTocPage, rows, layerPageNumMap, appendixPageNum, pageNum) => {
+        const drawVectorTocPage = (page, isFirstTocPage, rows, layerPageNumMap, appendixPageNum, pageNum) => {
             let curY = PAD_TOP;
             if (isFirstTocPage) {
-                anchorTargetMap.set('pdf-toc', { pageIndex: pageNum - 1, yPx: PAD_TOP });
-                curY += drawDocHeader(ctx, curY, name2, metaText, bodyFontFamily, themeVars);
+                page.addAnchor('pdf-toc', PAD_TOP);
+                curY += drawVectorDocHeader(page, curY, name2, metaText, bodyFontTag, themeVars);
 
-                ctx.font = `11px ${SANS_FONT}`;
-                ctx.fillStyle = themeVars.muted;
-                ctx.textBaseline = 'top';
-                ctx.fillText('目录', PAD_X, curY);
+                page.drawText('目录', PAD_X, curY + 10, 10.5, 'F2', themeVars.muted);
                 curY += 20;
 
-                // Range bar links
-                ctx.font = `12.5px ${SANS_FONT}`;
                 let rx = PAD_X;
                 for (const b of tocBuckets) {
-                    const bw = ctx.measureText(b.label).width;
-                    if (rx + bw > MOBILE_PDF_WIDTH_PX - PAD_X && rx > PAD_X) {
+                    const bw = measureTextWidthPt(b.label, 12);
+                    if (rx + bw > PAGE_W - PAD_X && rx > PAD_X) {
                         rx = PAD_X;
-                        curY += 22;
+                        curY += 20;
                     }
-                    ctx.fillStyle = b.targetId === 'pdf-appendix-top' ? (themeVars.accent || themeVars.text) : themeVars.text;
-                    ctx.fillText(b.label, rx, curY);
-                    links.push({
-                        targetId: b.targetId,
-                        x: rx - 3,
-                        y: curY - 3,
-                        w: bw + 6,
-                        h: 20
-                    });
+                    const color = b.targetId === 'pdf-appendix-top' ? (themeVars.accent || themeVars.text) : themeVars.text;
+                    page.drawText(b.label, rx, curY + 11, 12, 'F2', color);
+                    page.addLink(b.targetId, rx - 3, curY - 1, bw + 6, 18);
                     rx += bw + 14;
                 }
-                curY += 26;
-
-                ctx.strokeStyle = themeVars.border;
-                ctx.lineWidth = 1;
-                ctx.beginPath();
-                ctx.moveTo(PAD_X, curY);
-                ctx.lineTo(MOBILE_PDF_WIDTH_PX - PAD_X, curY);
-                ctx.stroke();
-                curY += 10;
+                curY += 22;
+                page.drawLine(PAD_X, curY, PAGE_W - PAD_X, curY, themeVars.border, 0.75, false);
+                curY += 8;
             } else {
-                ctx.font = `11px ${SANS_FONT}`;
-                ctx.fillStyle = themeVars.muted;
-                ctx.textBaseline = 'top';
-                ctx.fillText('目录（续）', PAD_X, curY);
+                page.drawText('目录（续）', PAD_X, curY + 10, 10.5, 'F2', themeVars.muted);
                 curY += 22;
             }
 
-            // Draw TOC rows
             rows.forEach((row, rIdx) => {
                 const rowTop = curY;
                 const isApp = row.type === 'appendix';
@@ -1149,60 +1315,40 @@ export async function exportAsPdf() {
                 const pNumStr = String(pNum).padStart(2, '0');
                 const targetId = isApp ? 'pdf-appendix-top' : `pdf-layer-${row.layerNum}`;
 
-                ctx.font = `13px ${SANS_FONT}`;
-                ctx.fillStyle = isApp ? themeVars.muted : themeVars.text;
-                ctx.textBaseline = 'top';
-                ctx.fillText(row.label, PAD_X, rowTop + 6);
-
-                ctx.font = `11px ${SANS_FONT}`;
-                ctx.fillStyle = themeVars.muted;
-                const nw = ctx.measureText(pNumStr).width;
-                ctx.fillText(pNumStr, MOBILE_PDF_WIDTH_PX - PAD_X - nw, rowTop + 8);
+                page.drawText(row.label, PAD_X, rowTop + 16, 12.5, 'F2', isApp ? themeVars.muted : themeVars.text);
+                const nw = measureTextWidthPt(pNumStr, 10.5);
+                page.drawText(pNumStr, PAGE_W - PAD_X - nw, rowTop + 16, 10.5, 'F2', themeVars.muted);
 
                 if (row.preview) {
-                    ctx.font = `12px ${bodyFontFamily}`;
-                    ctx.fillStyle = themeVars.muted;
-                    ctx.fillText(row.preview, PAD_X, rowTop + 26);
+                    page.drawText(row.preview, PAD_X, rowTop + 34, 11.5, bodyFontTag, themeVars.muted);
                 }
 
-                const rowH = row.preview ? 48 : 32;
-                links.push({
-                    targetId,
-                    x: PAD_X,
-                    y: rowTop,
-                    w: CONTENT_W,
-                    h: rowH
-                });
-
+                const rowH = row.preview ? 44 : 28;
+                page.addLink(targetId, PAD_X, rowTop, CONTENT_W, rowH);
                 curY += rowH;
+
                 if (rIdx < rows.length - 1) {
-                    ctx.save();
-                    ctx.strokeStyle = themeVars.border;
-                    ctx.lineWidth = 1;
-                    ctx.setLineDash([3, 3]);
-                    ctx.beginPath();
-                    ctx.moveTo(PAD_X, curY);
-                    ctx.lineTo(MOBILE_PDF_WIDTH_PX - PAD_X, curY);
-                    ctx.stroke();
-                    ctx.restore();
+                    page.drawLine(PAD_X, curY, PAGE_W - PAD_X, curY, themeVars.border, 0.6, true);
                 }
             });
 
-            drawPageFooter(ctx, Math.max(MOBILE_PDF_PAGE_HEIGHT_PX, curY + PAD_BOTTOM + FOOTER_H), pageNum, false, themeVars, links);
+            drawVectorPageFooter(page, pageNum, false, themeVars);
         };
 
+        const vectorPages = [];
+
         if (pageStructure === 'continuous') {
-            // Dynamic height per page (no split inside turns)
+            // Dynamic height per turn (1 turn = 1 continuous page, never split)
             const allTocRows = preparedTurns.map(t => ({
                 type: 'turn',
                 layerNum: t.layerNum,
                 label: t.label,
                 preview: t.preview
             }));
-            if (appendixLayouts.length > 0) {
+            if (appendixAtoms.length > 0) {
                 allTocRows.push({
                     type: 'appendix',
-                    label: `附：折叠内容尾注（${appendixLayouts.length} 处）`,
+                    label: `附：折叠内容尾注（${appendixNotes.length} 处）`,
                     preview: ''
                 });
             }
@@ -1215,129 +1361,99 @@ export async function exportAsPdf() {
             const appendixPageNum = tocOffset + preparedTurns.length + 1;
 
             if (showToc) {
-                const tocDynamicH = Math.max(MOBILE_PDF_PAGE_HEIGHT_PX, PAD_TOP + 150 + allTocRows.length * 48 + FOOTER_H + PAD_BOTTOM);
-                const tocPage = createPageCanvasAndRender(MOBILE_PDF_WIDTH_PX, tocDynamicH, themeVars.bg, (ctx, links) => {
-                    drawTocChunk(ctx, links, true, allTocRows, layerPageNumMap, appendixPageNum, 1);
-                });
-                pageDataList.push(tocPage);
+                const tocH = Math.max(PAGE_H, PAD_TOP + 140 + allTocRows.length * 44 + FOOTER_H + PAD_BOTTOM);
+                const tocPage = new VectorPageStream(PAGE_W, tocH);
+                tocPage.fillRect(0, 0, PAGE_W, tocH, themeVars.bg);
+                drawVectorTocPage(tocPage, true, allTocRows, layerPageNumMap, appendixPageNum, 1);
+                vectorPages.push(tocPage);
             }
 
             preparedTurns.forEach((turn, idx) => {
-                const pageIndex = pageDataList.length;
-                const pageNum = pageIndex + 1;
-                const includeDocHeader = !showToc && idx === 0;
-                const dividerH = dividerMode === 'none' ? 0 : 32;
-                const msgsTotalH = turn.msgLayouts.reduce((acc, m, mIdx) => acc + m.height + (mIdx > 0 ? 20 : 0), 0);
-                const headerH = includeDocHeader ? 78 : 0;
-                const pageH = Math.max(360, PAD_TOP + headerH + dividerH + msgsTotalH + FOOTER_H + PAD_BOTTOM);
+                const atoms = buildTurnFlowAtoms(turn, dividerMode, bodyFontTag, themeVars);
+                const atomsH = atoms.reduce((s, a) => s + a.height, 0);
+                const includeHeader = !showToc && idx === 0;
+                const headerH = includeHeader ? 72 : 0;
+                const pageH = Math.max(320, PAD_TOP + headerH + atomsH + FOOTER_H + PAD_BOTTOM);
+                const vp = new VectorPageStream(PAGE_W, pageH);
+                vp.fillRect(0, 0, PAGE_W, pageH, themeVars.bg);
 
-                const page = createPageCanvasAndRender(MOBILE_PDF_WIDTH_PX, pageH, themeVars.bg, (ctx, links) => {
-                    let curY = PAD_TOP;
-                    anchorTargetMap.set(`pdf-layer-${turn.layerNum}`, { pageIndex, yPx: curY });
-                    if (includeDocHeader) {
-                        curY += drawDocHeader(ctx, curY, name2, metaText, bodyFontFamily, themeVars);
-                    }
-                    if (dividerMode !== 'none') {
-                        drawTurnDivider(ctx, curY, dividerMode, turn.dividerText, themeVars);
-                        curY += dividerH;
-                    }
-                    turn.msgLayouts.forEach(m => {
-                        m.draw(ctx, curY, links);
-                        curY += m.height + 20;
-                    });
-                    drawPageFooter(ctx, pageH, pageNum, showToc, themeVars, links);
-                });
-                pageDataList.push(page);
+                let startY = PAD_TOP;
+                if (includeHeader) {
+                    startY += drawVectorDocHeader(vp, startY, name2, metaText, bodyFontTag, themeVars);
+                }
+                renderAtomsOnVectorPage(vp, atoms, startY, themeVars);
+                drawVectorPageFooter(vp, vectorPages.length + 1, showToc, themeVars);
+                vectorPages.push(vp);
             });
 
-            if (appendixLayouts.length > 0) {
-                const pageIndex = pageDataList.length;
-                const pageNum = pageIndex + 1;
-                const notesTotalH = appendixLayouts.reduce((acc, n, nIdx) => acc + n.height + (nIdx > 0 ? 18 : 0), 0);
-                const pageH = Math.max(360, PAD_TOP + 32 + notesTotalH + FOOTER_H + PAD_BOTTOM);
-
-                const appPage = createPageCanvasAndRender(MOBILE_PDF_WIDTH_PX, pageH, themeVars.bg, (ctx, links) => {
-                    let curY = PAD_TOP;
-                    anchorTargetMap.set('pdf-appendix-top', { pageIndex, yPx: curY });
-                    drawTurnDivider(ctx, curY, 'layer', '折叠内容尾注', themeVars);
-                    curY += 32;
-                    appendixLayouts.forEach(n => {
-                        anchorTargetMap.set(n.noteId, { pageIndex, yPx: curY });
-                        n.draw(ctx, curY, links);
-                        curY += n.height + 18;
-                    });
-                    drawPageFooter(ctx, pageH, pageNum, showToc, themeVars, links);
-                });
-                pageDataList.push(appPage);
+            if (appendixAtoms.length > 0) {
+                const atomsH = appendixAtoms.reduce((s, a) => s + a.height, 0);
+                const pageH = Math.max(320, PAD_TOP + atomsH + FOOTER_H + PAD_BOTTOM);
+                const vp = new VectorPageStream(PAGE_W, pageH);
+                vp.fillRect(0, 0, PAGE_W, pageH, themeVars.bg);
+                renderAtomsOnVectorPage(vp, appendixAtoms, PAD_TOP, themeVars);
+                drawVectorPageFooter(vp, vectorPages.length + 1, showToc, themeVars);
+                vectorPages.push(vp);
             }
         } else {
-            // Paged 9:16 mobile portrait mode (375 x 667 px per page, auto-extending if a single message is taller than one page)
-            const maxBodyH = MOBILE_PDF_PAGE_HEIGHT_PX - PAD_TOP - PAD_BOTTOM - FOOTER_H;
+            // Standard 9:16 mobile portrait pagination (375 x 667 pt) with line-by-line pagination
+            const maxContentH = PAGE_H - PAD_TOP - PAD_BOTTOM - FOOTER_H;
 
-            // Build atomic body items (each turn's first message carries the turn divider)
-            const atomicItems = [];
-            if (!showToc) {
-                atomicItems.push({
-                    type: 'doc-header',
-                    height: 78,
-                    isTurnStart: false
-                });
-            }
-            for (const turn of preparedTurns) {
-                const dividerH = dividerMode === 'none' ? 0 : 32;
-                turn.msgLayouts.forEach((mLayout, mIdx) => {
-                    atomicItems.push({
-                        type: 'msg',
-                        isTurnStart: mIdx === 0,
-                        layerNum: mIdx === 0 ? turn.layerNum : null,
-                        dividerText: mIdx === 0 ? turn.dividerText : '',
-                        dividerH: mIdx === 0 ? dividerH : 0,
-                        msgLayout: mLayout,
-                        height: (mIdx === 0 ? dividerH : 0) + mLayout.height
-                    });
-                });
-            }
-
-            // Pack atomic items into pages
-            const packedBodyPages = [];
-            let curPageItems = [];
-            let curH = 0;
-
-            for (const item of atomicItems) {
-                const gap = curPageItems.length === 0 ? 0 : (item.isTurnStart ? 24 : 18);
-                if (curPageItems.length > 0 && curH + gap + item.height > maxBodyH) {
-                    packedBodyPages.push({ items: curPageItems, contentH: curH });
-                    curPageItems = [item];
-                    curH = item.height;
-                } else {
-                    curPageItems.push(item);
-                    curH += gap + item.height;
+            const allBodyAtoms = [];
+            preparedTurns.forEach((turn, tIdx) => {
+                if (tIdx > 0) {
+                    allBodyAtoms.push({ kind: 'spacer', height: 18, isUserBg: false });
                 }
-            }
-            if (curPageItems.length > 0) {
-                packedBodyPages.push({ items: curPageItems, contentH: curH });
-            }
-
-            // Pack appendix notes into pages
-            const packedAppendixPages = [];
-            let curAppItems = [];
-            let curAppH = 0;
-            appendixLayouts.forEach((nLayout, nIdx) => {
-                const dividerH = nIdx === 0 ? 32 : 0;
-                const itemH = dividerH + nLayout.height;
-                const gap = curAppItems.length > 0 ? 18 : 0;
-                if (curAppItems.length > 0 && curAppH + gap + itemH > maxBodyH) {
-                    packedAppendixPages.push({ items: curAppItems, contentH: curAppH });
-                    curAppItems = [{ nLayout, hasDivider: nIdx === 0, height: itemH }];
-                    curAppH = itemH;
-                } else {
-                    curAppItems.push({ nLayout, hasDivider: nIdx === 0, height: itemH });
-                    curAppH += gap + itemH;
-                }
+                allBodyAtoms.push(...buildTurnFlowAtoms(turn, dividerMode, bodyFontTag, themeVars));
             });
-            if (curAppItems.length > 0) {
-                packedAppendixPages.push({ items: curAppItems, contentH: curAppH });
-            }
+
+            // Pack body atoms into 667pt pages line-by-line
+            const paginateAtoms = (atomList, firstPageReservedH = 0) => {
+                const pages = [];
+                let curList = [];
+                let curH = 0;
+                let limitH = maxContentH - firstPageReservedH;
+
+                const flushPage = () => {
+                    // Trim trailing non-user spacers
+                    while (curList.length > 0 && curList[curList.length - 1].kind === 'spacer' && !curList[curList.length - 1].isUserBg) {
+                        curList.pop();
+                    }
+                    if (curList.length > 0) {
+                        pages.push(curList);
+                    }
+                    curList = [];
+                    curH = 0;
+                    limitH = maxContentH;
+                };
+
+                for (let i = 0; i < atomList.length; i++) {
+                    const atom = atomList[i];
+                    // Skip leading non-user spacers at top of a new page
+                    if (curList.length === 0 && atom.kind === 'spacer' && !atom.isUserBg) {
+                        continue;
+                    }
+                    // Lookahead if atom has keepWithNext (prevent orphaned divider or role header at bottom of page)
+                    let neededH = atom.height;
+                    if (atom.keepWithNext && i + 1 < atomList.length) {
+                        neededH += atomList[i + 1].height;
+                        if (atomList[i + 1].keepWithNext && i + 2 < atomList.length) {
+                            neededH += atomList[i + 2].height;
+                        }
+                    }
+
+                    if (curList.length > 0 && curH + neededH > limitH) {
+                        flushPage();
+                    }
+                    curList.push(atom);
+                    curH += atom.height;
+                }
+                flushPage();
+                return pages;
+            };
+
+            const packedBodyPages = paginateAtoms(allBodyAtoms, showToc ? 0 : 72);
+            const packedAppendixPages = appendixAtoms.length > 0 ? paginateAtoms(appendixAtoms, 0) : [];
 
             // Split TOC into pages if showToc
             const tocRowChunks = [];
@@ -1348,15 +1464,15 @@ export async function exportAsPdf() {
                     label: t.label,
                     preview: t.preview
                 }));
-                if (appendixLayouts.length > 0) {
+                if (appendixAtoms.length > 0) {
                     allTocRows.push({
                         type: 'appendix',
-                        label: `附：折叠内容尾注（${appendixLayouts.length} 处）`,
+                        label: `附：折叠内容尾注（${appendixNotes.length} 处）`,
                         preview: ''
                     });
                 }
-                const firstCap = 8;
-                const nextCap = 11;
+                const firstCap = 9;
+                const nextCap = 12;
                 if (allTocRows.length <= firstCap) {
                     tocRowChunks.push(allTocRows);
                 } else {
@@ -1370,11 +1486,11 @@ export async function exportAsPdf() {
 
             // Map layerNum -> 1-based page number
             const layerPageNumMap = new Map();
-            packedBodyPages.forEach((p, pIdx) => {
+            packedBodyPages.forEach((atoms, pIdx) => {
                 const pageNum = tocPagesCount + pIdx + 1;
-                for (const item of p.items) {
-                    if (item.layerNum !== null && item.layerNum !== undefined) {
-                        layerPageNumMap.set(item.layerNum, pageNum);
+                for (const a of atoms) {
+                    if (a.layerNum !== null && a.layerNum !== undefined && !layerPageNumMap.has(a.layerNum)) {
+                        layerPageNumMap.set(a.layerNum, pageNum);
                     }
                 }
             });
@@ -1382,72 +1498,38 @@ export async function exportAsPdf() {
 
             // 1. Render TOC pages
             tocRowChunks.forEach((chunk, cIdx) => {
-                const pageNum = cIdx + 1;
-                const page = createPageCanvasAndRender(MOBILE_PDF_WIDTH_PX, MOBILE_PDF_PAGE_HEIGHT_PX, themeVars.bg, (ctx, links) => {
-                    drawTocChunk(ctx, links, cIdx === 0, chunk, layerPageNumMap, appendixStartPageNum, pageNum);
-                });
-                pageDataList.push(page);
+                const vp = new VectorPageStream(PAGE_W, PAGE_H);
+                vp.fillRect(0, 0, PAGE_W, PAGE_H, themeVars.bg);
+                drawVectorTocPage(vp, cIdx === 0, chunk, layerPageNumMap, appendixStartPageNum, cIdx + 1);
+                vectorPages.push(vp);
             });
 
             // 2. Render Body pages
-            packedBodyPages.forEach((packed, pIdx) => {
-                const pageIndex = pageDataList.length;
-                const pageNum = pageIndex + 1;
-                const pageH = Math.max(MOBILE_PDF_PAGE_HEIGHT_PX, PAD_TOP + packed.contentH + FOOTER_H + PAD_BOTTOM);
-
-                const page = createPageCanvasAndRender(MOBILE_PDF_WIDTH_PX, pageH, themeVars.bg, (ctx, links) => {
-                    let curY = PAD_TOP;
-                    packed.items.forEach((item, iIdx) => {
-                        if (iIdx > 0) {
-                            curY += item.isTurnStart ? 24 : 18;
-                        }
-                        if (item.type === 'doc-header') {
-                            curY += drawDocHeader(ctx, curY, name2, metaText, bodyFontFamily, themeVars);
-                        } else if (item.type === 'msg') {
-                            if (item.layerNum !== null && item.layerNum !== undefined) {
-                                anchorTargetMap.set(`pdf-layer-${item.layerNum}`, { pageIndex, yPx: curY });
-                            }
-                            if (item.dividerH > 0) {
-                                drawTurnDivider(ctx, curY, dividerMode, item.dividerText, themeVars);
-                                curY += item.dividerH;
-                            }
-                            item.msgLayout.draw(ctx, curY, links);
-                            curY += item.msgLayout.height;
-                        }
-                    });
-                    drawPageFooter(ctx, pageH, pageNum, showToc, themeVars, links);
-                });
-                pageDataList.push(page);
+            packedBodyPages.forEach((atoms, pIdx) => {
+                const vp = new VectorPageStream(PAGE_W, PAGE_H);
+                vp.fillRect(0, 0, PAGE_W, PAGE_H, themeVars.bg);
+                let startY = PAD_TOP;
+                if (!showToc && pIdx === 0) {
+                    startY += drawVectorDocHeader(vp, startY, name2, metaText, bodyFontTag, themeVars);
+                }
+                renderAtomsOnVectorPage(vp, atoms, startY, themeVars);
+                drawVectorPageFooter(vp, vectorPages.length + 1, showToc, themeVars);
+                vectorPages.push(vp);
             });
 
             // 3. Render Appendix pages
-            packedAppendixPages.forEach((packed) => {
-                const pageIndex = pageDataList.length;
-                const pageNum = pageIndex + 1;
-                const pageH = Math.max(MOBILE_PDF_PAGE_HEIGHT_PX, PAD_TOP + packed.contentH + FOOTER_H + PAD_BOTTOM);
-
-                const page = createPageCanvasAndRender(MOBILE_PDF_WIDTH_PX, pageH, themeVars.bg, (ctx, links) => {
-                    let curY = PAD_TOP;
-                    packed.items.forEach((item, iIdx) => {
-                        if (iIdx > 0) curY += 18;
-                        if (item.hasDivider) {
-                            anchorTargetMap.set('pdf-appendix-top', { pageIndex, yPx: curY });
-                            drawTurnDivider(ctx, curY, 'layer', '折叠内容尾注', themeVars);
-                            curY += 32;
-                        }
-                        anchorTargetMap.set(item.nLayout.noteId, { pageIndex, yPx: curY });
-                        item.nLayout.draw(ctx, curY, links);
-                        curY += item.nLayout.height;
-                    });
-                    drawPageFooter(ctx, pageH, pageNum, showToc, themeVars, links);
-                });
-                pageDataList.push(page);
+            packedAppendixPages.forEach((atoms) => {
+                const vp = new VectorPageStream(PAGE_W, PAGE_H);
+                vp.fillRect(0, 0, PAGE_W, PAGE_H, themeVars.bg);
+                renderAtomsOnVectorPage(vp, atoms, PAD_TOP, themeVars);
+                drawVectorPageFooter(vp, vectorPages.length + 1, showToc, themeVars);
+                vectorPages.push(vp);
             });
         }
 
-        const pdfChunks = buildPdfBinaryFromPages(pageDataList, anchorTargetMap);
+        const pdfChunks = buildVectorPdfBinary(vectorPages, sharedAvatars);
         downloadFile(`${name2}_${dateStr}.pdf`, pdfChunks, 'application/pdf');
-        toastr.success(`已导出手机版 PDF（共 ${pageDataList.length} 页）`);
+        toastr.success(`已导出手机版矢量 PDF（共 ${vectorPages.length} 页）`);
     } catch (err) {
         console.error('[PrettyChatExport] PDF export failed:', err);
         toastr.error(`导出 PDF 失败：${err?.message || err}`);
