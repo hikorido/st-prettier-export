@@ -94,10 +94,7 @@ export function saveSettings() {
 
 export function getActivePresetInfo(ctx = SillyTavern.getContext()) {
     const name = ctx.chatCompletionSettings?.preset_settings_openai || '';
-    const presetsObj = ctx.chatCompletionSettings?.presets || {};
-    const existingNames = new Set(Object.keys(presetsObj));
-    if (name) existingNames.add(name);
-    return { name, existingNames };
+    return { name };
 }
 
 export function getBasePresetName(name) {
@@ -109,7 +106,7 @@ export function getBasePresetName(name) {
 }
 
 export function syncPresetConfigs({ save = true } = {}) {
-    const { name, existingNames } = getActivePresetInfo();
+    const { name } = getActivePresetInfo();
     let changed = false;
 
     if (name && !settings.presetConfigs[name]) {
@@ -133,15 +130,7 @@ export function syncPresetConfigs({ save = true } = {}) {
         changed = true;
     }
 
-    if (existingNames.size > 0) {
-        Object.keys(settings.presetConfigs).forEach(k => {
-            if (!existingNames.has(k)) {
-                delete settings.presetConfigs[k];
-                changed = true;
-            }
-        });
-    }
-
+    // Switching presets is not evidence that any other preset was deleted.
     if (changed && save) saveSettings();
     return name ? settings.presetConfigs[name] : null;
 }

@@ -72,6 +72,11 @@ export async function fetchAvatarDataUrl(url, cache) {
     return result;
 }
 
+function buildTurnPreview(snippets, fallback) {
+    const text = snippets.join(' ');
+    return text.length > 90 ? text.slice(0, 90) + '…' : (text || fallback);
+}
+
 export async function exportAsHtml() {
     const ctx = SillyTavern.getContext();
     const { chat, name1, name2 } = ctx;
@@ -118,6 +123,8 @@ export async function exportAsHtml() {
     for (const layer of selectedLayers) {
         const msgHtmlList = [];
         const previewSnippets = [];
+        const characterSnippets = [];
+        let hasCharacterContent = false;
         for (const m of layer.messages) {
             const isUser = Boolean(m.is_user);
             const sender = escapeHtml(m.name || (isUser ? name1 : name2));
@@ -130,6 +137,7 @@ export async function exportAsHtml() {
             const contentHtml = formatContentWithWidgets(cleanText, widgets);
             if (!detailsHtml && !contentHtml) continue;
             exportedMsgCount += 1;
+            if (!isUser) hasCharacterContent = true;
 
             const plainSnippet = cleanText
                 .replace(/__PCE_WIDGET_\d+__/g, '[美化卡]')
@@ -139,6 +147,7 @@ export async function exportAsHtml() {
                 .trim();
             if (plainSnippet) {
                 previewSnippets.push(plainSnippet);
+                if (!isUser) characterSnippets.push(plainSnippet);
             }
 
             let avatarHtml = '';
@@ -170,15 +179,12 @@ export async function exportAsHtml() {
             } else if (dividerMode === 'line') {
                 dividerHtml = '<div class="turn-divider turn-divider-plain"></div>';
             }
-            const joinedPreview = previewSnippets.join(' ').trim();
-            const turnPreview = joinedPreview
-                ? (joinedPreview.length > 90 ? joinedPreview.slice(0, 90) + '…' : joinedPreview)
-                : '[折叠 / 美化内容]';
             renderedTurns.push({
                 layerNum: layer.layerNum,
                 isOpening: layer.isOpening,
                 label: turnLabel,
-                preview: turnPreview,
+                preview: buildTurnPreview(previewSnippets, '[折叠 / 美化内容]'),
+                characterPreview: buildTurnPreview(characterSnippets, hasCharacterContent ? '[折叠 / 美化内容]' : '[本层无角色发言]'),
                 html: `<section class="turn" id="layer-${layer.layerNum}" data-layer="${layer.layerNum}" data-label="${escapeAttr(turnLabel)}">${dividerHtml}${msgsHtml}</section>`
             });
         }
@@ -226,7 +232,7 @@ export async function exportAsHtml() {
         ).join('');
         const railDotsHtml = enableDotRail
             ? renderedTurns.map((t, idx) =>
-                `<a class="toc-dot" href="#layer-${t.layerNum}" data-layer="${t.layerNum}" data-title="${escapeAttr(t.label)}" data-preview="${escapeAttr(t.preview)}" data-meta="${idx + 1} / ${renderedTurns.length}" aria-label="${escapeAttr(t.label)}"></a>`
+                `<a class="toc-dot" href="#layer-${t.layerNum}" data-layer="${t.layerNum}" data-title="${escapeAttr(t.label)}" data-preview="${escapeAttr(t.preview)}" data-character-preview="${escapeAttr(t.characterPreview)}" data-meta="${idx + 1} / ${renderedTurns.length}" aria-label="${escapeAttr(t.label)}"></a>`
             ).join('')
             : '';
         const dotRailStyleCss = enableDotRail ? `
@@ -244,6 +250,8 @@ export async function exportAsHtml() {
 .toc-rail-popover.visible { opacity: 1; transform: translateX(0); }
 .toc-rail-pop-title { font-size: 13px; font-weight: 600; color: var(--text); margin-bottom: 4px; }
 .toc-rail-pop-preview { font-size: 12px; line-height: 1.45; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
+.toc-rail-pop-preview-char, body.hide-user .toc-rail-pop-preview-all { display: none; }
+body.hide-user .toc-rail-pop-preview-char { display: -webkit-box; }
 .toc-rail-pop-meta { font-size: 11px; color: var(--muted); opacity: 0.8; margin-top: 6px; }
 }` : '';
 
@@ -269,7 +277,8 @@ body.toc-open .toc-drawer { transform: translateX(0); }
 <nav class="toc-rail" aria-label="常驻层数导航">${railDotsHtml}</nav>
 <div id="toc-rail-popover" class="toc-rail-popover" aria-hidden="true">
 <div class="toc-rail-pop-title"></div>
-<div class="toc-rail-pop-preview"></div>
+<div class="toc-rail-pop-preview toc-rail-pop-preview-all"></div>
+<div class="toc-rail-pop-preview toc-rail-pop-preview-char"></div>
 <div class="toc-rail-pop-meta"></div>
 </div>` : '';
 
@@ -293,7 +302,8 @@ const tocDots = Array.from(document.querySelectorAll('.toc-dot'));
 const tocRailEl = document.querySelector('.toc-rail');
 const tocPopoverEl = document.getElementById('toc-rail-popover');
 const tocPopTitleEl = tocPopoverEl ? tocPopoverEl.querySelector('.toc-rail-pop-title') : null;
-const tocPopPreviewEl = tocPopoverEl ? tocPopoverEl.querySelector('.toc-rail-pop-preview') : null;
+const tocPopPreviewEl = tocPopoverEl?.querySelector('.toc-rail-pop-preview-all');
+const tocPopCharacterPreviewEl = tocPopoverEl?.querySelector('.toc-rail-pop-preview-char');
 const tocPopMetaEl = tocPopoverEl ? tocPopoverEl.querySelector('.toc-rail-pop-meta') : null;
 const turnEls = Array.from(document.querySelectorAll('.turn[data-layer]'));
 const tocCurrentEl = document.getElementById('toc-current-layer');
@@ -356,6 +366,7 @@ tocDots.forEach(dot => {
     dot.addEventListener('mouseenter', () => {
         if (tocPopTitleEl) tocPopTitleEl.textContent = dot.dataset.title || '';
         if (tocPopPreviewEl) tocPopPreviewEl.textContent = dot.dataset.preview || '';
+        if (tocPopCharacterPreviewEl) tocPopCharacterPreviewEl.textContent = dot.dataset.characterPreview || '';
         if (tocPopMetaEl) tocPopMetaEl.textContent = dot.dataset.meta || '';
         tocPopoverEl.classList.add('visible');
         const dotRect = dot.getBoundingClientRect();
